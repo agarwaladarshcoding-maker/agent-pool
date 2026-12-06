@@ -57,6 +57,7 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
     });
 
     const resizeObserver = new ResizeObserver(() => {
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
       try {
         fitAddon.fit();
         vscodeApi.postMessage({

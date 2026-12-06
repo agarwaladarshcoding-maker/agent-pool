@@ -20,6 +20,8 @@ export type ChatSessionEvent =
         x: number;
         y: number;
         parentId?: string;
+        startedAt: number;
+        task?: string;
       };
     }
   | { type: 'node:remove'; id: string }
@@ -102,6 +104,7 @@ export class ChatSession extends EventEmitter {
         role: 'orchestrator',
         x: pos.x,
         y: pos.y,
+        startedAt: Date.now(),
       },
     } satisfies ChatSessionEvent);
   }
@@ -206,6 +209,8 @@ export class ChatSession extends EventEmitter {
         x: workerPos.x,
         y: workerPos.y,
         parentId: req.parentId,
+        startedAt: Date.now(),
+        task: req.task,
       },
     } satisfies ChatSessionEvent);
 

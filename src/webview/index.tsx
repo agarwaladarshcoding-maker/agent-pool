@@ -8,9 +8,12 @@ import {
   type Node,
 } from '@xyflow/react';
 import { CanvasApp } from './CanvasApp';
+import { MapView, type MapAgentRecord } from './MapView';
 import { NewChatForm, type AgentStatus } from './NewChatForm';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
 import './styles.css';
+
+type ViewMode = 'cli' | 'map';
 
 interface NodeAddedMsg {
   type: 'node:add';
@@ -21,6 +24,8 @@ interface NodeAddedMsg {
     x: number;
     y: number;
     parentId?: string;
+    startedAt?: number;
+    task?: string;
   };
 }
 
@@ -39,8 +44,11 @@ type WebviewInbound =
 function App(): React.ReactElement {
   const [agents, setAgents] = useState<AgentStatus[] | null>(null);
   const [started, setStarted] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('cli');
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [mapAgents, setMapAgents] = useState<MapAgentRecord[]>([]);
+  const [completedWorkers, setCompletedWorkers] = useState(0);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<WebviewInbound>) => {
@@ -50,7 +58,7 @@ function App(): React.ReactElement {
       if (msg.type === 'agents:list') {
         setAgents(msg.agents);
       } else if (msg.type === 'node:add') {
-        const { id, title, role, x, y, parentId } = msg.node;
+        const { id, title, role, x, y, parentId, startedAt, task } = msg.node;
         setNodes((prev) => [
           ...prev,
           {
@@ -76,11 +84,34 @@ function App(): React.ReactElement {
             },
           ]);
         }
+        setMapAgents((prev) => [
+          ...prev,
+          {
+            id,
+            title,
+            role,
+            parentId,
+            startedAt: startedAt ?? Date.now(),
+            task,
+          },
+        ]);
       } else if (msg.type === 'node:remove') {
         clearTerminalBuffer(msg.id);
         setNodes((prev) => prev.filter((n) => n.id !== msg.id));
         setEdges((prev) => prev.filter((e) => e.source !== msg.id && e.target !== msg.id));
-      } else if (msg.type === 'pty:data' || msg.type === 'pty:exit') {
+        setMapAgents((prev) => {
+          const target = prev.find((a) => a.id === msg.id);
+          if (target?.role === 'worker') {
+            setCompletedWorkers((c) => c + 1);
+          }
+          return prev.filter((a) => a.id !== msg.id);
+        });
+      } else if (msg.type === 'pty:exit') {
+        setMapAgents((prev) =>
+          prev.map((a) => (a.id === msg.id ? { ...a, exitCode: msg.exitCode } : a))
+        );
+        dispatchPtyEvent(msg);
+      } else if (msg.type === 'pty:data') {
         dispatchPtyEvent(msg);
       }
     };
@@ -89,6 +120,12 @@ function App(): React.ReactElement {
     vscodeApi.postMessage({ type: 'webview:ready' });
     return () => window.removeEventListener('message', onMessage);
   }, [setNodes, setEdges]);
+
+  useEffect(() => {
+    if (viewMode === 'cli') {
+      window.dispatchEvent(new Event('resize'));
+    }
+  }, [viewMode]);
 
   const handleStart = (
     orchestratorId: AgentStatus['id'],
@@ -106,13 +143,57 @@ function App(): React.ReactElement {
     return <NewChatForm agents={agents} onStart={handleStart} />;
   }
 
+  const activeWorkerCount = mapAgents.filter((a) => a.role === 'worker').length;
+
   return (
-    <CanvasApp
-      nodes={nodes}
-      edges={edges}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
-    />
+    <div className="ap-shell">
+      <header className="ap-topbar">
+        <div className="ap-topbar-left">
+          <span className="ap-topbar-title">Agent Pool</span>
+          <span className="ap-topbar-summary">
+            {activeWorkerCount === 0
+              ? 'Orchestrator active · no subagents running'
+              : `${activeWorkerCount} subagent${activeWorkerCount === 1 ? '' : 's'} running`}
+          </span>
+        </div>
+        <div className="ap-view-switch" role="tablist" aria-label="View Mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'cli'}
+            className={`ap-view-btn ${viewMode === 'cli' ? 'ap-view-btn-active' : ''}`}
+            onClick={() => setViewMode('cli')}
+          >
+            CLI View
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'map'}
+            className={`ap-view-btn ${viewMode === 'map' ? 'ap-view-btn-active' : ''}`}
+            onClick={() => setViewMode('map')}
+          >
+            Map View
+          </button>
+        </div>
+      </header>
+
+      <main className="ap-main">
+        <div className={`ap-view-panel ${viewMode === 'cli' ? '' : 'ap-view-hidden'}`}>
+          <CanvasApp
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+          />
+        </div>
+        {viewMode === 'map' ? (
+          <div className="ap-view-panel">
+            <MapView agents={mapAgents} completedWorkers={completedWorkers} />
+          </div>
+        ) : null}
+      </main>
+    </div>
   );
 }
 
