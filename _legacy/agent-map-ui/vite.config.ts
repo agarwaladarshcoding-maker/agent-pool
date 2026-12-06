@@ -4,10 +4,10 @@ import path from 'path';
 
 export default defineConfig({
   plugins: [react()],
-  root: path.resolve(__dirname),
+  root: path.resolve(import.meta.dirname),
   base: '/',
   build: {
-    outDir: path.resolve(__dirname, '..', 'out', 'webview'),
+    outDir: path.resolve(import.meta.dirname, '..', 'out', 'webview'),
     emptyOutDir: true,
   },
   server: {
