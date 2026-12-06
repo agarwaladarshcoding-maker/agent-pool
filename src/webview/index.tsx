@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   MarkerType,
@@ -8,6 +8,7 @@ import {
   type Node,
 } from '@xyflow/react';
 import { CanvasApp } from './CanvasApp';
+import { NewChatForm, type AgentStatus } from './NewChatForm';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
 import './styles.css';
 
@@ -29,12 +30,15 @@ interface NodeRemovedMsg {
 }
 
 type WebviewInbound =
+  | { type: 'agents:list'; agents: AgentStatus[] }
   | NodeAddedMsg
   | NodeRemovedMsg
   | { type: 'pty:data'; id: string; data: string }
   | { type: 'pty:exit'; id: string; exitCode: number };
 
 function App(): React.ReactElement {
+  const [agents, setAgents] = useState<AgentStatus[] | null>(null);
+  const [started, setStarted] = useState(false);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
@@ -43,7 +47,9 @@ function App(): React.ReactElement {
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
 
-      if (msg.type === 'node:add') {
+      if (msg.type === 'agents:list') {
+        setAgents(msg.agents);
+      } else if (msg.type === 'node:add') {
         const { id, title, role, x, y, parentId } = msg.node;
         setNodes((prev) => [
           ...prev,
@@ -81,6 +87,22 @@ function App(): React.ReactElement {
     vscodeApi.postMessage({ type: 'webview:ready' });
     return () => window.removeEventListener('message', onMessage);
   }, [setNodes, setEdges]);
+
+  const handleStart = (
+    orchestratorId: AgentStatus['id'],
+    allowedWorkers: AgentStatus['id'][]
+  ) => {
+    setStarted(true);
+    vscodeApi.postMessage({
+      type: 'chat:start',
+      orchestratorId,
+      allowedWorkers,
+    });
+  };
+
+  if (!started) {
+    return <NewChatForm agents={agents} onStart={handleStart} />;
+  }
 
   return (
     <CanvasApp

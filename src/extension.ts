@@ -1,7 +1,21 @@
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import {
+  AGENTS,
+  type AgentId,
+  buildAugmentedPath,
+  checkInstalledAgents,
+  resolveAgentBinary,
+} from './agents';
 import { PtyManager } from './pty-manager';
+
+interface PendingSpawn {
+  file: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   const disposable = vscode.commands.registerCommand('agentPool.newChat', () => {
@@ -18,6 +32,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
 
     const ptyManager = new PtyManager(context.extensionPath);
+    const pendingSpawns = new Map<string, PendingSpawn>();
     const spawnedIds = new Set<string>();
 
     ptyManager.on('data', (id: string, data: string) => {
@@ -30,40 +45,56 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const cwd =
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
-    const shell = process.env.SHELL || '/bin/zsh';
 
-    let initialized = false;
     panel.webview.onDidReceiveMessage(async (msg) => {
       if (!msg || typeof msg !== 'object') return;
       switch (msg.type) {
         case 'webview:ready': {
-          if (initialized) return;
-          initialized = true;
-          panel.webview.postMessage({
-            type: 'node:add',
-            node: { id: 'shell-1', title: 'Shell 1', role: 'orchestrator', x: 60, y: 80 },
+          const agents = await checkInstalledAgents();
+          panel.webview.postMessage({ type: 'agents:list', agents });
+          break;
+        }
+        case 'chat:start': {
+          const orchId = msg.orchestratorId as AgentId;
+          const agent = AGENTS[orchId];
+          if (!agent) return;
+
+          const nodeId = 'orchestrator';
+          const bin = resolveAgentBinary(agent.binary);
+          pendingSpawns.set(nodeId, {
+            file: bin,
+            args: agent.interactiveArgs(),
+            cwd,
+            env: {
+              PATH: buildAugmentedPath(),
+            },
           });
+
           panel.webview.postMessage({
             type: 'node:add',
             node: {
-              id: 'shell-2',
-              title: 'Shell 2',
-              role: 'worker',
-              x: 700,
+              id: nodeId,
+              title: agent.displayName,
+              role: 'orchestrator',
+              x: 80,
               y: 80,
-              parentId: 'shell-1',
             },
           });
           break;
         }
         case 'pty:nodeReady': {
           if (spawnedIds.has(msg.id)) return;
+          const spec = pendingSpawns.get(msg.id);
+          if (!spec) return;
+          pendingSpawns.delete(msg.id);
           spawnedIds.add(msg.id);
+
           await ptyManager.spawn({
             id: msg.id,
-            file: shell,
-            args: ['-l'],
-            cwd,
+            file: spec.file,
+            args: spec.args,
+            cwd: spec.cwd,
+            env: spec.env,
             cols: msg.cols || 76,
             rows: msg.rows || 18,
           });
