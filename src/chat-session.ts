@@ -13,6 +13,7 @@ import { stripAnsi } from './strip-ansi';
 export type ChatSessionEvent =
   | {
       type: 'node:add';
+      chatId: string;
       node: {
         id: string;
         title: string;
@@ -24,9 +25,9 @@ export type ChatSessionEvent =
         task?: string;
       };
     }
-  | { type: 'node:remove'; id: string }
-  | { type: 'pty:data'; id: string; data: string }
-  | { type: 'pty:exit'; id: string; exitCode: number };
+  | { type: 'node:remove'; chatId: string; id: string }
+  | { type: 'pty:data'; chatId: string; id: string; data: string }
+  | { type: 'pty:exit'; chatId: string; id: string; exitCode: number };
 
 interface ActiveWorker {
   output: string;
@@ -34,7 +35,8 @@ interface ActiveWorker {
 }
 
 export class ChatSession extends EventEmitter {
-  public readonly orchestratorNodeId = 'orchestrator';
+  public readonly chatId: string;
+  public readonly orchestratorNodeId: string;
   public readonly poolServer: PoolServer;
 
   private readonly ptyManager: PtyManager;
@@ -53,6 +55,7 @@ export class ChatSession extends EventEmitter {
   private disposed = false;
 
   constructor(opts: {
+    chatId?: string;
     ptyManager: PtyManager;
     orchestratorId: AgentId;
     allowedWorkers: AgentId[];
@@ -60,6 +63,8 @@ export class ChatSession extends EventEmitter {
     agentRegistry?: Record<AgentId, AgentDefinition>;
   }) {
     super();
+    this.chatId = opts.chatId ?? 'chat-1';
+    this.orchestratorNodeId = `${this.chatId}:orchestrator`;
     this.ptyManager = opts.ptyManager;
     this.orchestratorId = opts.orchestratorId;
     this.allowedWorkers = new Set(opts.allowedWorkers);
@@ -98,6 +103,7 @@ export class ChatSession extends EventEmitter {
     this.nodePositions.set(this.orchestratorNodeId, pos);
     this.emit('ui', {
       type: 'node:add',
+      chatId: this.chatId,
       node: {
         id: this.orchestratorNodeId,
         title: orch.displayName,
@@ -135,7 +141,6 @@ export class ChatSession extends EventEmitter {
     });
 
     if (!orch.supportsSystemPromptFlag && !this.bootstrapSent) {
-      // Fallback timeout in case initial output settles slowly
       this.scheduleBootstrap(2800);
     }
   }
@@ -191,7 +196,7 @@ export class ChatSession extends EventEmitter {
       };
     }
 
-    const workerId = `worker-${++this.workerCounter}`;
+    const workerId = `${this.chatId}:worker-${++this.workerCounter}`;
     const parentPos = this.nodePositions.get(req.parentId) ?? { x: 40, y: 40 };
     const slot = this.activeWorkerSlots++;
     const workerPos = {
@@ -202,6 +207,7 @@ export class ChatSession extends EventEmitter {
 
     this.emit('ui', {
       type: 'node:add',
+      chatId: this.chatId,
       node: {
         id: workerId,
         title: agentDef.displayName,
@@ -235,7 +241,11 @@ export class ChatSession extends EventEmitter {
           this.activeWorkers.delete(workerId);
           this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
           this.nodePositions.delete(workerId);
-          this.emit('ui', { type: 'node:remove', id: workerId } satisfies ChatSessionEvent);
+          this.emit('ui', {
+            type: 'node:remove',
+            chatId: this.chatId,
+            id: workerId,
+          } satisfies ChatSessionEvent);
           resolve({
             ok: false,
             error: err instanceof Error ? err.message : String(err),
@@ -245,7 +255,7 @@ export class ChatSession extends EventEmitter {
   }
 
   private onPtyData = (id: string, data: string): void => {
-    if (this.disposed) return;
+    if (this.disposed || !id.startsWith(`${this.chatId}:`)) return;
 
     if (id === this.orchestratorNodeId && !this.bootstrapSent) {
       const orch = this.agentRegistry[this.orchestratorId];
@@ -259,18 +269,27 @@ export class ChatSession extends EventEmitter {
       worker.output += data;
     }
 
-    this.emit('ui', { type: 'pty:data', id, data } satisfies ChatSessionEvent);
+    this.emit('ui', {
+      type: 'pty:data',
+      chatId: this.chatId,
+      id,
+      data,
+    } satisfies ChatSessionEvent);
   };
 
   private onPtyExit = (id: string, exitCode: number): void => {
-    if (this.disposed) return;
+    if (this.disposed || !id.startsWith(`${this.chatId}:`)) return;
 
     const worker = this.activeWorkers.get(id);
     if (worker) {
       this.activeWorkers.delete(id);
       this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
       this.nodePositions.delete(id);
-      this.emit('ui', { type: 'node:remove', id } satisfies ChatSessionEvent);
+      this.emit('ui', {
+        type: 'node:remove',
+        chatId: this.chatId,
+        id,
+      } satisfies ChatSessionEvent);
       worker.resolve({
         ok: true,
         output: stripAnsi(worker.output),
@@ -279,7 +298,12 @@ export class ChatSession extends EventEmitter {
       return;
     }
 
-    this.emit('ui', { type: 'pty:exit', id, exitCode } satisfies ChatSessionEvent);
+    this.emit('ui', {
+      type: 'pty:exit',
+      chatId: this.chatId,
+      id,
+      exitCode,
+    } satisfies ChatSessionEvent);
   };
 
   public dispose(): void {
@@ -290,6 +314,9 @@ export class ChatSession extends EventEmitter {
     }
     this.ptyManager.off('data', this.onPtyData);
     this.ptyManager.off('exit', this.onPtyExit);
+    if (this.orchestratorStarted) {
+      this.ptyManager.kill(this.orchestratorNodeId);
+    }
     for (const [id, worker] of this.activeWorkers.entries()) {
       this.ptyManager.kill(id);
       worker.resolve({ ok: false, error: 'Session disposed before worker completed.' });

@@ -1,54 +1,43 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import {
-  MarkerType,
-  useEdgesState,
-  useNodesState,
-  type Edge,
-  type Node,
-} from '@xyflow/react';
-import { CanvasApp } from './CanvasApp';
-import { MapView, type MapAgentRecord } from './MapView';
+import { Code2, Network } from 'lucide-react';
+import { ChatCliPane } from './ChatCliPane';
+import { ChatHeader } from './ChatHeader';
+import { ChatsSidebar } from './ChatsSidebar';
+import { MapView } from './MapView';
 import { NewChatForm, type AgentStatus } from './NewChatForm';
+import { SendBar } from './SendBar';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
+import type { ChatRecord, ViewMode } from './types';
 import './styles.css';
-
-type ViewMode = 'cli' | 'map';
-
-interface NodeAddedMsg {
-  type: 'node:add';
-  node: {
-    id: string;
-    title: string;
-    role: 'orchestrator' | 'worker';
-    x: number;
-    y: number;
-    parentId?: string;
-    startedAt?: number;
-    task?: string;
-  };
-}
-
-interface NodeRemovedMsg {
-  type: 'node:remove';
-  id: string;
-}
 
 type WebviewInbound =
   | { type: 'agents:list'; agents: AgentStatus[] }
-  | NodeAddedMsg
-  | NodeRemovedMsg
-  | { type: 'pty:data'; id: string; data: string }
-  | { type: 'pty:exit'; id: string; exitCode: number };
+  | { type: 'ui:openNewChat' }
+  | {
+      type: 'node:add';
+      chatId: string;
+      node: {
+        id: string;
+        title: string;
+        role: 'orchestrator' | 'worker';
+        x: number;
+        y: number;
+        parentId?: string;
+        startedAt?: number;
+        task?: string;
+      };
+    }
+  | { type: 'node:remove'; chatId: string; id: string }
+  | { type: 'pty:data'; chatId: string; id: string; data: string }
+  | { type: 'pty:exit'; chatId: string; id: string; exitCode: number };
 
 function App(): React.ReactElement {
   const [agents, setAgents] = useState<AgentStatus[] | null>(null);
-  const [started, setStarted] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('cli');
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [mapAgents, setMapAgents] = useState<MapAgentRecord[]>([]);
-  const [completedWorkers, setCompletedWorkers] = useState(0);
+  const [chats, setChats] = useState<ChatRecord[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [showNewChatModal, setShowNewChatModal] = useState(true);
+  const chatCounterRef = useRef(0);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<WebviewInbound>) => {
@@ -57,58 +46,59 @@ function App(): React.ReactElement {
 
       if (msg.type === 'agents:list') {
         setAgents(msg.agents);
+      } else if (msg.type === 'ui:openNewChat') {
+        setShowNewChatModal(true);
+        vscodeApi.postMessage({ type: 'agents:refresh' });
       } else if (msg.type === 'node:add') {
-        const { id, title, role, x, y, parentId, startedAt, task } = msg.node;
-        setNodes((prev) => [
-          ...prev,
-          {
-            id,
-            type: 'terminal',
-            position: { x, y },
-            width: 560,
-            height: 340,
-            dragHandle: '.terminal-drag-handle',
-            data: { id, title, role },
-          },
-        ]);
-        if (parentId) {
-          setEdges((prev) => [
-            ...prev,
-            {
-              id: `edge-${parentId}-${id}`,
-              source: parentId,
-              target: id,
-              animated: true,
-              markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981' },
-              style: { stroke: '#10b981', strokeWidth: 2 },
-            },
-          ]);
-        }
-        setMapAgents((prev) => [
-          ...prev,
-          {
-            id,
-            title,
-            role,
-            parentId,
-            startedAt: startedAt ?? Date.now(),
-            task,
-          },
-        ]);
+        const { id, title, role, parentId, startedAt, task } = msg.node;
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id !== msg.chatId
+              ? chat
+              : {
+                  ...chat,
+                  mapAgents: [
+                    ...chat.mapAgents,
+                    {
+                      id,
+                      title,
+                      role,
+                      parentId,
+                      startedAt: startedAt ?? Date.now(),
+                      task,
+                    },
+                  ],
+                }
+          )
+        );
       } else if (msg.type === 'node:remove') {
         clearTerminalBuffer(msg.id);
-        setNodes((prev) => prev.filter((n) => n.id !== msg.id));
-        setEdges((prev) => prev.filter((e) => e.source !== msg.id && e.target !== msg.id));
-        setMapAgents((prev) => {
-          const target = prev.find((a) => a.id === msg.id);
-          if (target?.role === 'worker') {
-            setCompletedWorkers((c) => c + 1);
-          }
-          return prev.filter((a) => a.id !== msg.id);
-        });
+        setChats((prev) =>
+          prev.map((chat) => {
+            if (chat.id !== msg.chatId) return chat;
+            const removed = chat.mapAgents.find((a) => a.id === msg.id);
+            return {
+              ...chat,
+              mapAgents: chat.mapAgents.filter((a) => a.id !== msg.id),
+              completedWorkers:
+                removed?.role === 'worker'
+                  ? chat.completedWorkers + 1
+                  : chat.completedWorkers,
+            };
+          })
+        );
       } else if (msg.type === 'pty:exit') {
-        setMapAgents((prev) =>
-          prev.map((a) => (a.id === msg.id ? { ...a, exitCode: msg.exitCode } : a))
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id !== msg.chatId
+              ? chat
+              : {
+                  ...chat,
+                  mapAgents: chat.mapAgents.map((a) =>
+                    a.id === msg.id ? { ...a, exitCode: msg.exitCode } : a
+                  ),
+                }
+          )
         );
         dispatchPtyEvent(msg);
       } else if (msg.type === 'pty:data') {
@@ -119,80 +109,153 @@ function App(): React.ReactElement {
     window.addEventListener('message', onMessage);
     vscodeApi.postMessage({ type: 'webview:ready' });
     return () => window.removeEventListener('message', onMessage);
-  }, [setNodes, setEdges]);
+  }, []);
 
-  useEffect(() => {
-    if (viewMode === 'cli') {
-      window.dispatchEvent(new Event('resize'));
-    }
-  }, [viewMode]);
-
-  const handleStart = (
+  const handleStartChat = (
     orchestratorId: AgentStatus['id'],
     allowedWorkers: AgentStatus['id'][]
   ) => {
-    setStarted(true);
+    const num = ++chatCounterRef.current;
+    const chatId = `chat-${num}`;
+    const agentInfo = agents?.find((a) => a.id === orchestratorId);
+    const title = `Chat ${num}: ${agentInfo?.displayName ?? orchestratorId}`;
+
+    const newChat: ChatRecord = {
+      id: chatId,
+      title,
+      orchestratorId,
+      allowedWorkers,
+      activeView: 'cli',
+      mapAgents: [],
+      completedWorkers: 0,
+    };
+
+    setChats((prev) => [...prev, newChat]);
+    setActiveChatId(chatId);
+    setShowNewChatModal(false);
+
     vscodeApi.postMessage({
       type: 'chat:start',
+      chatId,
       orchestratorId,
       allowedWorkers,
     });
   };
 
-  if (!started) {
-    return <NewChatForm agents={agents} onStart={handleStart} />;
-  }
+  const handleCloseChat = (chatId: string) => {
+    vscodeApi.postMessage({ type: 'chat:close', chatId });
+    setChats((prev) => {
+      const target = prev.find((c) => c.id === chatId);
+      if (target) {
+        for (const a of target.mapAgents) {
+          clearTerminalBuffer(a.id);
+        }
+      }
+      const remaining = prev.filter((c) => c.id !== chatId);
+      if (activeChatId === chatId) {
+        const nextActive = remaining[remaining.length - 1]?.id ?? null;
+        setActiveChatId(nextActive);
+        if (!nextActive) {
+          setShowNewChatModal(true);
+        }
+      }
+      return remaining;
+    });
+  };
 
-  const activeWorkerCount = mapAgents.filter((a) => a.role === 'worker').length;
+  const setChatViewMode = (chatId: string, view: ViewMode) => {
+    setChats((prev) =>
+      prev.map((c) => (c.id === chatId ? { ...c, activeView: view } : c))
+    );
+  };
+
+  const handleSend = (targetNodeId: string, text: string) => {
+    vscodeApi.postMessage({ type: 'pty:write', id: targetNodeId, data: text });
+    setTimeout(() => {
+      vscodeApi.postMessage({ type: 'pty:write', id: targetNodeId, data: '\r' });
+    }, 100);
+  };
+
+  const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
 
   return (
-    <div className="ap-shell">
-      <header className="ap-topbar">
-        <div className="ap-topbar-left">
-          <span className="ap-topbar-title">Agent Pool</span>
-          <span className="ap-topbar-summary">
-            {activeWorkerCount === 0
-              ? 'Orchestrator active · no subagents running'
-              : `${activeWorkerCount} subagent${activeWorkerCount === 1 ? '' : 's'} running`}
-          </span>
-        </div>
-        <div className="ap-view-switch" role="tablist" aria-label="View Mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'cli'}
-            className={`ap-view-btn ${viewMode === 'cli' ? 'ap-view-btn-active' : ''}`}
-            onClick={() => setViewMode('cli')}
-          >
-            CLI View
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'map'}
-            className={`ap-view-btn ${viewMode === 'map' ? 'ap-view-btn-active' : ''}`}
-            onClick={() => setViewMode('map')}
-          >
-            Map View
-          </button>
-        </div>
-      </header>
+    <div className="ap-workbench">
+      <ChatHeader activeChat={activeChat} />
 
-      <main className="ap-main">
-        <div className={`ap-view-panel ${viewMode === 'cli' ? '' : 'ap-view-hidden'}`}>
-          <CanvasApp
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-          />
+      <div className="ap-workbench-body">
+        <ChatsSidebar
+          chats={chats}
+          activeChatId={activeChatId}
+          onSelectChat={(id) => {
+            setActiveChatId(id);
+            setShowNewChatModal(false);
+          }}
+          onNewChat={() => {
+            setShowNewChatModal(true);
+            vscodeApi.postMessage({ type: 'agents:refresh' });
+          }}
+          onCloseChat={handleCloseChat}
+        />
+
+        <div className="ap-content-col">
+          {activeChat ? (
+            <>
+              <div className="ap-view-tabs">
+                <button
+                  type="button"
+                  className={`ap-view-tab ${activeChat.activeView === 'map' ? 'ap-view-tab-active' : ''}`}
+                  onClick={() => setChatViewMode(activeChat.id, 'map')}
+                >
+                  <Network size={13} />
+                  <span>Map View</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ap-view-tab ${activeChat.activeView === 'cli' ? 'ap-view-tab-active' : ''}`}
+                  onClick={() => setChatViewMode(activeChat.id, 'cli')}
+                >
+                  <Code2 size={13} />
+                  <span>CLI View</span>
+                </button>
+              </div>
+
+              <div className="ap-main">
+                {chats.map((chat) => (
+                  <ChatCliPane
+                    key={chat.id}
+                    chatId={chat.id}
+                    visible={chat.id === activeChat.id && chat.activeView === 'cli'}
+                  />
+                ))}
+                {activeChat.activeView === 'map' ? (
+                  <div className="ap-view-panel">
+                    <MapView
+                      agents={activeChat.mapAgents}
+                      completedWorkers={activeChat.completedWorkers}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </>
+          ) : (
+            <div className="ap-empty-workspace">
+              <span>Click &ldquo;+ New Chat&rdquo; to launch an agent pool session.</span>
+            </div>
+          )}
+
+          {showNewChatModal ? (
+            <div className="ap-modal-overlay">
+              <NewChatForm
+                agents={agents}
+                onStart={handleStartChat}
+                onCancel={chats.length > 0 ? () => setShowNewChatModal(false) : undefined}
+              />
+            </div>
+          ) : null}
         </div>
-        {viewMode === 'map' ? (
-          <div className="ap-view-panel">
-            <MapView agents={mapAgents} completedWorkers={completedWorkers} />
-          </div>
-        ) : null}
-      </main>
+      </div>
+
+      <SendBar agents={activeChat?.mapAgents ?? []} onSend={handleSend} />
     </div>
   );
 }

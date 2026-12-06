@@ -11,9 +11,10 @@ export interface AgentStatus {
 interface NewChatFormProps {
   agents: AgentStatus[] | null;
   onStart: (orchestratorId: AgentStatus['id'], allowedWorkers: AgentStatus['id'][]) => void;
+  onCancel?: () => void;
 }
 
-export function NewChatForm({ agents, onStart }: NewChatFormProps): React.ReactElement {
+export function NewChatForm({ agents, onStart, onCancel }: NewChatFormProps): React.ReactElement {
   const [orchestratorId, setOrchestratorId] = useState<AgentStatus['id'] | ''>('');
   const [allowedWorkers, setAllowedWorkers] = useState<Set<AgentStatus['id']>>(new Set());
 
@@ -46,7 +47,14 @@ export function NewChatForm({ agents, onStart }: NewChatFormProps): React.ReactE
   return (
     <div className="ap-form-backdrop">
       <form className="ap-form-card" onSubmit={handleSubmit}>
-        <h1 className="ap-form-title">Agent Pool: New Chat</h1>
+        <div className="ap-form-header">
+          <h1 className="ap-form-title">Agent Pool: New Chat</h1>
+          {onCancel ? (
+            <button type="button" className="ap-form-cancel-x" onClick={onCancel}>
+              ×
+            </button>
+          ) : null}
+        </div>
         {!agents ? (
           <div className="ap-form-loading">Checking installed agents...</div>
         ) : (
@@ -113,13 +121,20 @@ export function NewChatForm({ agents, onStart }: NewChatFormProps): React.ReactE
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="ap-submit-btn"
-              disabled={!orchestratorId}
-            >
-              Start Chat
-            </button>
+            <div className="ap-form-actions">
+              {onCancel ? (
+                <button type="button" className="ap-cancel-btn" onClick={onCancel}>
+                  Cancel
+                </button>
+              ) : null}
+              <button
+                type="submit"
+                className="ap-submit-btn"
+                disabled={!orchestratorId}
+              >
+                Start Chat
+              </button>
+            </div>
           </>
         )}
       </form>
