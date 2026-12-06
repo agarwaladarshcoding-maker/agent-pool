@@ -78,7 +78,7 @@ export function CanvasApp({
         minZoom={0.25}
         maxZoom={2}
       >
-        <Background gap={22} size={1} color="#1b1e27" />
+        <Background gap={22} size={1} color="#222233" />
         <Controls showInteractive={false} />
         <CanvasToolbar onTidyLayout={onTidyLayout} />
       </ReactFlow>

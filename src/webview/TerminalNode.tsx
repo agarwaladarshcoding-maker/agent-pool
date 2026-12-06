@@ -47,10 +47,10 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
       lineHeight: 1.25,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: {
-        background: '#0c0d11',
-        foreground: '#e4e4e7',
-        cursor: '#3b82f6',
-        selectionBackground: 'rgba(59, 130, 246, 0.3)',
+        background: '#111119',
+        foreground: '#ececf1',
+        cursor: '#7c66dc',
+        selectionBackground: 'rgba(110, 86, 207, 0.32)',
       },
     });
     const fitAddon = new FitAddon();

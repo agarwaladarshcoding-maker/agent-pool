@@ -43,6 +43,7 @@ export class ChatSession extends EventEmitter {
   private readonly orchestratorId: AgentId;
   private readonly allowedWorkers: Set<AgentId>;
   private readonly cwd: string;
+  private readonly initialPrompt?: string;
   private readonly agentRegistry: Record<AgentId, AgentDefinition>;
 
   private readonly activeWorkers = new Map<string, ActiveWorker>();
@@ -51,7 +52,9 @@ export class ChatSession extends EventEmitter {
   private activeWorkerSlots = 0;
   private orchestratorStarted = false;
   private bootstrapSent = false;
+  private initialPromptSent = false;
   private bootstrapTimer: NodeJS.Timeout | null = null;
+  private orchOutputBuf = '';
   private disposed = false;
 
   constructor(opts: {
@@ -60,6 +63,7 @@ export class ChatSession extends EventEmitter {
     orchestratorId: AgentId;
     allowedWorkers: AgentId[];
     cwd: string;
+    initialPrompt?: string;
     agentRegistry?: Record<AgentId, AgentDefinition>;
   }) {
     super();
@@ -69,6 +73,7 @@ export class ChatSession extends EventEmitter {
     this.orchestratorId = opts.orchestratorId;
     this.allowedWorkers = new Set(opts.allowedWorkers);
     this.cwd = opts.cwd;
+    this.initialPrompt = opts.initialPrompt?.trim() || undefined;
     this.agentRegistry = opts.agentRegistry ?? AGENTS;
 
     this.poolServer = new PoolServer((req) => this.handleSpawnRequest(req));
@@ -153,6 +158,16 @@ export class ChatSession extends EventEmitter {
     this.ptyManager.resize(id, cols, rows);
   }
 
+  private sendLine(text: string): void {
+    if (this.disposed) return;
+    this.ptyManager.write(this.orchestratorNodeId, text);
+    setTimeout(() => {
+      if (!this.disposed) {
+        this.ptyManager.write(this.orchestratorNodeId, '\r');
+      }
+    }, 120);
+  }
+
   private scheduleBootstrap(delayMs: number): void {
     if (this.bootstrapSent || this.disposed) return;
     if (this.bootstrapTimer) {
@@ -161,14 +176,28 @@ export class ChatSession extends EventEmitter {
     this.bootstrapTimer = setTimeout(() => {
       if (this.bootstrapSent || this.disposed) return;
       this.bootstrapSent = true;
-      const msg = this.getBootstrapMessage();
-      this.ptyManager.write(this.orchestratorNodeId, msg);
-      setTimeout(() => {
-        if (!this.disposed) {
-          this.ptyManager.write(this.orchestratorNodeId, '\r');
-        }
-      }, 120);
+      const bootstrap = this.getBootstrapMessage();
+      const text = this.initialPrompt
+        ? `${bootstrap} — Now handle this user request: ${this.initialPrompt}`
+        : bootstrap;
+      this.initialPromptSent = Boolean(this.initialPrompt);
+      this.sendLine(text);
     }, delayMs);
+  }
+
+  private maybeSendSystemPromptInitialTurn(): void {
+    if (!this.initialPrompt || this.initialPromptSent || this.disposed) return;
+    const clean = stripAnsi(this.orchOutputBuf);
+    if (/trust\s*this\s*folder/i.test(clean) && !clean.includes('shortcuts') && !clean.includes('ClaudeCode')) {
+      return;
+    }
+    if (clean.includes('shortcuts') || clean.includes('Welcome') || clean.includes('ClaudeCode')) {
+      this.initialPromptSent = true;
+      const promptText = this.initialPrompt;
+      setTimeout(() => {
+        this.sendLine(promptText);
+      }, 900);
+    }
   }
 
   private async handleSpawnRequest(req: SpawnRequest): Promise<SpawnResponse> {
@@ -257,10 +286,13 @@ export class ChatSession extends EventEmitter {
   private onPtyData = (id: string, data: string): void => {
     if (this.disposed || !id.startsWith(`${this.chatId}:`)) return;
 
-    if (id === this.orchestratorNodeId && !this.bootstrapSent) {
+    if (id === this.orchestratorNodeId) {
+      this.orchOutputBuf += data;
       const orch = this.agentRegistry[this.orchestratorId];
-      if (orch && !orch.supportsSystemPromptFlag) {
+      if (orch && !orch.supportsSystemPromptFlag && !this.bootstrapSent) {
         this.scheduleBootstrap(1200);
+      } else if (orch && orch.supportsSystemPromptFlag && this.initialPrompt && !this.initialPromptSent) {
+        this.maybeSendSystemPromptInitialTurn();
       }
     }
 

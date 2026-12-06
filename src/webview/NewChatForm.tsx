@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowUp, X } from 'lucide-react';
 
 export interface AgentStatus {
   id: 'claude' | 'agy' | 'opencode';
@@ -10,13 +11,29 @@ export interface AgentStatus {
 
 interface NewChatFormProps {
   agents: AgentStatus[] | null;
-  onStart: (orchestratorId: AgentStatus['id'], allowedWorkers: AgentStatus['id'][]) => void;
+  workspaceName: string;
+  onStart: (
+    orchestratorId: AgentStatus['id'],
+    allowedWorkers: AgentStatus['id'][],
+    initialPrompt: string
+  ) => void;
   onCancel?: () => void;
 }
 
-export function NewChatForm({ agents, onStart, onCancel }: NewChatFormProps): React.ReactElement {
+export function NewChatForm({
+  agents,
+  workspaceName,
+  onStart,
+  onCancel,
+}: NewChatFormProps): React.ReactElement {
   const [orchestratorId, setOrchestratorId] = useState<AgentStatus['id'] | ''>('');
   const [allowedWorkers, setAllowedWorkers] = useState<Set<AgentStatus['id']>>(new Set());
+  const [prompt, setPrompt] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!agents) return;
@@ -25,6 +42,17 @@ export function NewChatForm({ agents, onStart, onCancel }: NewChatFormProps): Re
       setOrchestratorId(firstInstalled.id);
     }
   }, [agents, orchestratorId]);
+
+  useEffect(() => {
+    if (!onCancel) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
 
   const toggleWorker = (id: AgentStatus['id']) => {
     setAllowedWorkers((prev) => {
@@ -38,27 +66,74 @@ export function NewChatForm({ agents, onStart, onCancel }: NewChatFormProps): Re
     });
   };
 
+  const submitForm = () => {
+    if (!orchestratorId) return;
+    onStart(orchestratorId, Array.from(allowedWorkers), prompt.trim());
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!orchestratorId) return;
-    onStart(orchestratorId, Array.from(allowedWorkers));
+    submitForm();
   };
 
   return (
-    <div className="ap-form-backdrop">
-      <form className="ap-form-card" onSubmit={handleSubmit}>
+    <div className="ap-form-backdrop" onClick={onCancel}>
+      <form
+        className="ap-form-card"
+        onSubmit={handleSubmit}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="ap-form-header">
-          <h1 className="ap-form-title">Agent Pool: New Chat</h1>
+          <div className="ap-form-heading-group">
+            <h1 className="ap-form-title">New Session</h1>
+            <span className="ap-form-ws-badge">{workspaceName}</span>
+          </div>
           {onCancel ? (
-            <button type="button" className="ap-form-cancel-x" onClick={onCancel}>
-              ×
+            <button
+              type="button"
+              className="ap-form-cancel-x"
+              onClick={onCancel}
+              aria-label="Close new session dialog"
+            >
+              <X size={15} />
             </button>
           ) : null}
         </div>
+
         {!agents ? (
           <div className="ap-form-loading">Checking installed agents...</div>
         ) : (
           <>
+            <div className="ap-composer-box">
+              <textarea
+                ref={textareaRef}
+                className="ap-composer-textarea"
+                rows={3}
+                placeholder="Ask anything or describe a task for the orchestrator (optional)..."
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    submitForm();
+                  }
+                }}
+              />
+              <div className="ap-composer-footer">
+                <span className="ap-composer-hint">
+                  Enter to start · Shift+Enter for new line
+                </span>
+                <button
+                  type="submit"
+                  className="ap-composer-send"
+                  disabled={!orchestratorId}
+                  title="Start session"
+                >
+                  <ArrowUp size={14} />
+                </button>
+              </div>
+            </div>
+
             <div className="ap-field">
               <label className="ap-label" htmlFor="orchestrator-select">
                 Orchestrator
@@ -97,7 +172,7 @@ export function NewChatForm({ agents, onStart, onCancel }: NewChatFormProps): Re
                   return (
                     <label
                       key={agent.id}
-                      className={`ap-checkbox-item ${disabled ? 'ap-disabled' : ''}`}
+                      className={`ap-checkbox-item ${disabled ? 'ap-disabled' : ''} ${checked ? 'ap-checkbox-checked' : ''}`}
                     >
                       <input
                         type="checkbox"
@@ -127,12 +202,8 @@ export function NewChatForm({ agents, onStart, onCancel }: NewChatFormProps): Re
                   Cancel
                 </button>
               ) : null}
-              <button
-                type="submit"
-                className="ap-submit-btn"
-                disabled={!orchestratorId}
-              >
-                Start Chat
+              <button type="submit" className="ap-submit-btn" disabled={!orchestratorId}>
+                Start Session
               </button>
             </div>
           </>

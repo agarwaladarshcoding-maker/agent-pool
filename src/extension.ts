@@ -33,6 +33,8 @@ export function activate(context: vscode.ExtensionContext): void {
     let chatCounter = 0;
     const cwd =
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
+    const workspaceName =
+      vscode.workspace.workspaceFolders?.[0]?.name || path.basename(cwd);
 
     const getSessionForNode = (nodeId: string): ChatSession | undefined => {
       const colonIdx = nodeId.indexOf(':');
@@ -46,7 +48,11 @@ export function activate(context: vscode.ExtensionContext): void {
         case 'webview:ready':
         case 'agents:refresh': {
           const agents = await checkInstalledAgents();
-          panel.webview.postMessage({ type: 'agents:list', agents });
+          panel.webview.postMessage({
+            type: 'agents:list',
+            agents,
+            workspaceName,
+          });
           break;
         }
         case 'chat:start': {
@@ -64,12 +70,16 @@ export function activate(context: vscode.ExtensionContext): void {
               ) as AgentId[])
             : [];
 
+          const initialPrompt =
+            typeof msg.initialPrompt === 'string' ? msg.initialPrompt : undefined;
+
           const session = new ChatSession({
             chatId,
             ptyManager,
             orchestratorId: orchId,
             allowedWorkers,
             cwd,
+            initialPrompt,
           });
           sessions.set(chatId, session);
           session.on('ui', (event: ChatSessionEvent) => {
