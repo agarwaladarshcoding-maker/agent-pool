@@ -154,7 +154,7 @@ export function MapView({ agents, completedWorkers }: MapViewProps): React.React
           animated: true,
           label: `running · ${formatDuration(now - w.startedAt)}`,
           labelStyle: { fill: '#a7f3d0', fontSize: 11, fontWeight: 500 },
-          labelBgStyle: { fill: '#18181b', fillOpacity: 0.9 },
+          labelBgStyle: { fill: '#11131a', fillOpacity: 0.95 },
           labelBgPadding: [6, 3] as [number, number],
           labelBgBorderRadius: 4,
           markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981' },
@@ -184,7 +184,7 @@ export function MapView({ agents, completedWorkers }: MapViewProps): React.React
         minZoom={0.4}
         maxZoom={1.5}
       >
-        <Background gap={24} size={1} color="#27272a" />
+        <Background gap={22} size={1} color="#1b1e27" />
       </ReactFlow>
     </div>
   );

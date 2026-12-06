@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Code2, Network } from 'lucide-react';
 import { ChatCliPane } from './ChatCliPane';
 import { ChatHeader } from './ChatHeader';
 import { ChatsSidebar } from './ChatsSidebar';
@@ -37,6 +36,7 @@ function App(): React.ReactElement {
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNewChatModal, setShowNewChatModal] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const chatCounterRef = useRef(0);
 
   useEffect(() => {
@@ -180,66 +180,62 @@ function App(): React.ReactElement {
 
   return (
     <div className="ap-workbench">
-      <ChatHeader activeChat={activeChat} />
+      <ChatHeader
+        activeChat={activeChat}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onChangeView={(view) => activeChat && setChatViewMode(activeChat.id, view)}
+      />
 
       <div className="ap-workbench-body">
-        <ChatsSidebar
-          chats={chats}
-          activeChatId={activeChatId}
-          onSelectChat={(id) => {
-            setActiveChatId(id);
-            setShowNewChatModal(false);
-          }}
-          onNewChat={() => {
-            setShowNewChatModal(true);
-            vscodeApi.postMessage({ type: 'agents:refresh' });
-          }}
-          onCloseChat={handleCloseChat}
-        />
+        {sidebarOpen ? (
+          <ChatsSidebar
+            chats={chats}
+            activeChatId={activeChatId}
+            onSelectChat={(id) => {
+              setActiveChatId(id);
+              setShowNewChatModal(false);
+            }}
+            onNewChat={() => {
+              setShowNewChatModal(true);
+              vscodeApi.postMessage({ type: 'agents:refresh' });
+            }}
+            onCloseChat={handleCloseChat}
+          />
+        ) : null}
 
         <div className="ap-content-col">
           {activeChat ? (
-            <>
-              <div className="ap-view-tabs">
-                <button
-                  type="button"
-                  className={`ap-view-tab ${activeChat.activeView === 'map' ? 'ap-view-tab-active' : ''}`}
-                  onClick={() => setChatViewMode(activeChat.id, 'map')}
-                >
-                  <Network size={13} />
-                  <span>Map View</span>
-                </button>
-                <button
-                  type="button"
-                  className={`ap-view-tab ${activeChat.activeView === 'cli' ? 'ap-view-tab-active' : ''}`}
-                  onClick={() => setChatViewMode(activeChat.id, 'cli')}
-                >
-                  <Code2 size={13} />
-                  <span>CLI View</span>
-                </button>
-              </div>
-
-              <div className="ap-main">
-                {chats.map((chat) => (
-                  <ChatCliPane
-                    key={chat.id}
-                    chatId={chat.id}
-                    visible={chat.id === activeChat.id && chat.activeView === 'cli'}
+            <div className="ap-main">
+              {chats.map((chat) => (
+                <ChatCliPane
+                  key={chat.id}
+                  chatId={chat.id}
+                  visible={chat.id === activeChat.id && chat.activeView === 'cli'}
+                />
+              ))}
+              {activeChat.activeView === 'map' ? (
+                <div className="ap-view-panel">
+                  <MapView
+                    agents={activeChat.mapAgents}
+                    completedWorkers={activeChat.completedWorkers}
                   />
-                ))}
-                {activeChat.activeView === 'map' ? (
-                  <div className="ap-view-panel">
-                    <MapView
-                      agents={activeChat.mapAgents}
-                      completedWorkers={activeChat.completedWorkers}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            </>
+                </div>
+              ) : null}
+            </div>
           ) : (
             <div className="ap-empty-workspace">
-              <span>Click &ldquo;+ New Chat&rdquo; to launch an agent pool session.</span>
+              <p>Start a new chat to launch an interactive orchestrator and spawn workers.</p>
+              <button
+                type="button"
+                className="ap-empty-cta"
+                onClick={() => {
+                  setShowNewChatModal(true);
+                  vscodeApi.postMessage({ type: 'agents:refresh' });
+                }}
+              >
+                + New Chat
+              </button>
             </div>
           )}
 
@@ -255,7 +251,11 @@ function App(): React.ReactElement {
         </div>
       </div>
 
-      <SendBar agents={activeChat?.mapAgents ?? []} onSend={handleSend} />
+      <SendBar
+        agents={activeChat?.mapAgents ?? []}
+        allowedWorkers={activeChat?.allowedWorkers ?? []}
+        onSend={handleSend}
+      />
     </div>
   );
 }

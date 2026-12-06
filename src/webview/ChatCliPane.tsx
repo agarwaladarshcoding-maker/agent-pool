@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import {
   MarkerType,
   useEdgesState,
@@ -23,7 +23,7 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
       if (!msg || typeof msg !== 'object' || msg.chatId !== chatId) return;
 
       if (msg.type === 'node:add' && msg.node) {
-        const { id, title, role, x, y, parentId } = msg.node;
+        const { id, title, role, x, y, parentId, startedAt } = msg.node;
         setNodes((prev) => [
           ...prev,
           {
@@ -33,7 +33,7 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
             width: 560,
             height: 340,
             dragHandle: '.terminal-drag-handle',
-            data: { id, title, role },
+            data: { id, title, role, startedAt },
           },
         ]);
         if (parentId) {
@@ -44,8 +44,8 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
               source: parentId,
               target: id,
               animated: true,
-              markerEnd: { type: MarkerType.ArrowClosed, color: '#4ec9b0' },
-              style: { stroke: '#4ec9b0', strokeWidth: 2 },
+              markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981' },
+              style: { stroke: '#10b981', strokeWidth: 2 },
             },
           ]);
         }
@@ -59,6 +59,25 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
     return () => window.removeEventListener('message', onMessage);
   }, [chatId, setNodes, setEdges]);
 
+  const handleTidyLayout = useCallback(() => {
+    setNodes((prev) => {
+      let workerIdx = 0;
+      return prev.map((n) => {
+        const role = (n.data as { role?: string } | undefined)?.role;
+        if (role === 'orchestrator') {
+          return { ...n, position: { x: 40, y: 40 }, width: 560, height: 340 };
+        }
+        const slot = workerIdx++;
+        return {
+          ...n,
+          position: { x: 660, y: 40 + slot * 370 },
+          width: 560,
+          height: 340,
+        };
+      });
+    });
+  }, [setNodes]);
+
   return (
     <div className={`ap-view-panel ${visible ? '' : 'ap-view-hidden'}`}>
       <CanvasApp
@@ -66,6 +85,7 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
         edges={edges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onTidyLayout={handleTidyLayout}
       />
     </div>
   );

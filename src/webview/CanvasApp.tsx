@@ -3,12 +3,15 @@ import {
   ReactFlow,
   Background,
   Controls,
+  Panel,
+  useReactFlow,
   type Node,
   type Edge,
   type OnNodesChange,
   type OnEdgesChange,
   type NodeTypes,
 } from '@xyflow/react';
+import { LayoutGrid, Maximize2 } from 'lucide-react';
 import { TerminalNode } from './TerminalNode';
 
 const nodeTypes: NodeTypes = {
@@ -20,6 +23,37 @@ interface CanvasProps {
   edges: Edge[];
   onNodesChange: OnNodesChange;
   onEdgesChange: OnEdgesChange;
+  onTidyLayout: () => void;
+}
+
+function CanvasToolbar({ onTidyLayout }: { onTidyLayout: () => void }): React.ReactElement {
+  const { fitView } = useReactFlow();
+
+  return (
+    <Panel position="top-right" className="ap-canvas-tools">
+      <button
+        type="button"
+        className="ap-canvas-tool-btn"
+        onClick={() => fitView({ padding: 0.2, duration: 180 })}
+        title="Fit all terminals into view"
+      >
+        <Maximize2 size={12} />
+        <span>Fit</span>
+      </button>
+      <button
+        type="button"
+        className="ap-canvas-tool-btn"
+        onClick={() => {
+          onTidyLayout();
+          setTimeout(() => fitView({ padding: 0.2, duration: 180 }), 30);
+        }}
+        title="Auto-arrange terminal positions"
+      >
+        <LayoutGrid size={12} />
+        <span>Tidy</span>
+      </button>
+    </Panel>
+  );
 }
 
 export function CanvasApp({
@@ -27,6 +61,7 @@ export function CanvasApp({
   edges,
   onNodesChange,
   onEdgesChange,
+  onTidyLayout,
 }: CanvasProps): React.ReactElement {
   return (
     <div className="ap-canvas-wrap">
@@ -39,12 +74,13 @@ export function CanvasApp({
         deleteKeyCode={null}
         selectionKeyCode={null}
         multiSelectionKeyCode={null}
-        defaultViewport={{ x: 20, y: 20, zoom: 0.85 }}
+        defaultViewport={{ x: 24, y: 24, zoom: 0.88 }}
         minZoom={0.25}
         maxZoom={2}
       >
-        <Background gap={24} size={1} color="#27272a" />
+        <Background gap={22} size={1} color="#1b1e27" />
         <Controls showInteractive={false} />
+        <CanvasToolbar onTidyLayout={onTidyLayout} />
       </ReactFlow>
     </div>
   );

@@ -21,14 +21,14 @@ export function ChatsSidebar({
     <aside className="ap-chats-sidebar">
       <div className="ap-chats-new-wrap">
         <button type="button" className="ap-new-chat-btn" onClick={onNewChat}>
-          <Plus size={15} />
+          <Plus size={14} />
           <span>New Chat</span>
         </button>
       </div>
-      <div className="ap-chats-section-label">Chats</div>
+      <div className="ap-chats-section-label">Sessions</div>
       <div className="ap-chats-list">
         {chats.length === 0 ? (
-          <div className="ap-chats-empty">No active chats yet.</div>
+          <div className="ap-chats-empty">No active sessions.</div>
         ) : (
           chats.map((chat) => {
             const isActive = chat.id === activeChatId;
@@ -54,13 +54,16 @@ export function ChatsSidebar({
                 <div className="ap-chat-item-info">
                   <div className="ap-chat-item-title">{chat.title}</div>
                   <div className="ap-chat-item-sub">
-                    {workers > 0 ? `${workers} subagent${workers > 1 ? 's' : ''} active` : chat.activeView.toUpperCase()}
+                    {workers > 0
+                      ? `${workers} subagent${workers > 1 ? 's' : ''} active`
+                      : `${chat.activeView.toUpperCase()} view`}
                   </div>
                 </div>
                 <button
                   type="button"
                   className="ap-chat-close-btn"
-                  title="Close chat"
+                  aria-label={`Close ${chat.title}`}
+                  title="Close session"
                   onClick={(e) => {
                     e.stopPropagation();
                     onCloseChat(chat.id);
