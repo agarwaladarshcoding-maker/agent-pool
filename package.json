@@ -1,6 +1,7 @@
 {
   "name": "agent-pool",
   "displayName": "Agent Pool",
+  "publisher": "antigravity",
   "description": "VS Code extension with a canvas of live interactive agent terminals.",
   "version": "0.1.0",
   "engines": {
@@ -31,15 +32,15 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/vscode": "^1.90.0",
-    "esbuild": "^0.28.2",
-    "typescript": "^5.8.3"
-  },
-  "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^13.0.3",
-    "node-pty": "^1.1.0",
+    "esbuild": "^0.28.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "typescript": "^5.8.3"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0"
   }
 }

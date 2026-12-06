@@ -1,0 +1,8 @@
+.vscode/**
+.git/**
+.gitignore
+_legacy/**
+src/**
+tsconfig.json
+BUILD_REPORT.md
+**/*.map
