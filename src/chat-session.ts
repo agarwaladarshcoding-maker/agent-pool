@@ -80,9 +80,11 @@ export class ChatSession extends EventEmitter {
 
     return (
       `You can delegate a task by running \`pool spawn <agent> "<task>"\` in the shell. ` +
-      `The allowed agents are: ${allowedList}. ` +
+      `ONLY the following agents are allowed in this session: ${allowedList}. ` +
       `The command blocks until the worker finishes and prints the result to stdout. ` +
-      `Use it when a task suits another agent.`
+      `STRICT RULE: If the user asks you to spawn or delegate to an agent that is NOT in that allowed list, ` +
+      `do NOT substitute or fall back to another allowed agent and do NOT answer on that agent's behalf — ` +
+      `instead, clearly tell the user that the requested agent is not allowed in this session (and list which agents are allowed, if any).`
     );
   }
 
@@ -167,7 +169,9 @@ export class ChatSession extends EventEmitter {
       const allowed = Array.from(this.allowedWorkers).join(', ') || 'none';
       return {
         ok: false,
-        error: `Agent "${req.agent}" is not in allowed workers (${allowed}).`,
+        error:
+          `Agent "${req.agent}" is NOT allowed in this session (allowed agents: ${allowed}). ` +
+          `Do NOT substitute or fall back to another agent; inform the user that "${req.agent}" is not allowed.`,
       };
     }
 

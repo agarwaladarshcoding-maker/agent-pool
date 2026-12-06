@@ -57,6 +57,8 @@ function App(): React.ReactElement {
             id,
             type: 'terminal',
             position: { x, y },
+            width: 560,
+            height: 340,
             dragHandle: '.terminal-drag-handle',
             data: { id, title, role },
           },

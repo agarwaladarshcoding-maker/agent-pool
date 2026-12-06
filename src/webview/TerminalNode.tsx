@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useRef } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { subscribeTerminal, vscodeApi } from './terminalBus';
@@ -13,7 +13,7 @@ export interface TerminalNodeData extends Record<string, unknown> {
 export const NODE_WIDTH = 560;
 export const NODE_HEIGHT = 340;
 
-export const TerminalNode = memo(({ data }: NodeProps) => {
+export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
   const nodeData = data as TerminalNodeData;
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -85,8 +85,17 @@ export const TerminalNode = memo(({ data }: NodeProps) => {
   return (
     <div
       className={`ap-node ${isWorker ? 'ap-node-worker' : 'ap-node-orchestrator'}`}
-      style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
+      style={{ width: width ?? NODE_WIDTH, height: height ?? NODE_HEIGHT }}
     >
+      <NodeResizer
+        isVisible
+        minWidth={320}
+        minHeight={200}
+        maxWidth={1400}
+        maxHeight={900}
+        handleClassName="ap-resize-handle"
+        lineClassName="ap-resize-line"
+      />
       <Handle type="target" position={Position.Left} className="ap-handle" isConnectable={false} />
       <div className="ap-titlebar terminal-drag-handle">
         <span className="ap-dot" />
