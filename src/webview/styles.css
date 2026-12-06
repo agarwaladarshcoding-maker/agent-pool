@@ -445,6 +445,17 @@ body,
   white-space: nowrap;
 }
 
+.ap-session-id-pill {
+  font-family: var(--ag-font-mono);
+  font-size: 10.5px;
+  color: var(--ag-text-dim);
+  background: var(--ag-bg-shell);
+  border: 1px solid var(--ag-border);
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .ap-running-pill {
   font-size: 11px;
   font-weight: 500;
@@ -1053,147 +1064,6 @@ body,
 
 .ap-node:hover .ap-resize-handle {
   opacity: 0.85;
-}
-
-/* SendBar */
-.ap-sendbar {
-  height: 48px;
-  flex-shrink: 0;
-  border-top: 1px solid var(--ag-border);
-  background: var(--ag-bg-pane);
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ap-sendbar-targets {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.ap-sendbar-empty {
-  font-size: 11px;
-  color: var(--ag-text-dim);
-}
-
-.ap-sendbar-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 27px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--ag-border);
-  background: var(--ag-bg-elevated);
-  color: var(--ag-text-muted);
-  font-family: var(--ag-font-sans);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.ap-sendbar-chip-active,
-.ap-sendbar-chip:hover {
-  color: var(--ag-text);
-  border-color: var(--ag-border-focus);
-  background: var(--ag-accent-soft);
-}
-
-.ap-chip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.ap-chip-dot-orch {
-  background: var(--ag-accent-hover);
-}
-
-.ap-chip-dot-worker {
-  background: var(--ag-green);
-}
-
-.ap-quick-tools {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding-left: 6px;
-  border-left: 1px solid var(--ag-border);
-  flex-shrink: 0;
-}
-
-.ap-quick-tool-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 5px;
-  border: 1px solid var(--ag-border);
-  background: var(--ag-bg-elevated);
-  color: var(--ag-text-muted);
-  font-family: var(--ag-font-sans);
-  font-size: 11px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ap-quick-tool-btn:hover {
-  color: var(--ag-text);
-  border-color: var(--ag-border-strong);
-  background: var(--ag-bg-hover);
-}
-
-.ap-sendbar-input {
-  flex: 1;
-  min-width: 120px;
-  height: 31px;
-  background: var(--ag-bg-elevated);
-  border: 1px solid var(--ag-border);
-  border-radius: 7px;
-  padding: 0 11px;
-  font-family: var(--ag-font-sans);
-  font-size: 12.5px;
-  color: var(--ag-text);
-}
-
-.ap-sendbar-input::placeholder {
-  color: var(--ag-text-dim);
-}
-
-.ap-sendbar-input:focus {
-  outline: none;
-  border-color: var(--ag-border-focus);
-}
-
-.ap-sendbar-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 31px;
-  background: var(--ag-accent);
-  border: none;
-  border-radius: 7px;
-  padding: 0 13px;
-  color: #ffffff;
-  font-family: var(--ag-font-sans);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.ap-sendbar-btn:hover:not(:disabled) {
-  background: var(--ag-accent-hover);
-}
-
-.ap-sendbar-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 /* Map View */

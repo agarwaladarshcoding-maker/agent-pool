@@ -6,13 +6,20 @@ import type { StreamFormat } from './stream-formatter';
 
 export type AgentId = 'claude' | 'agy' | 'opencode';
 
+export interface InteractiveLaunchOptions {
+  bootstrapPrompt?: string;
+  sessionId?: string;
+  resumeSessionId?: string;
+}
+
 export interface AgentDefinition {
   id: AgentId;
   displayName: string;
   binary: string;
   versionArgs: string[];
-  interactiveArgs: (bootstrapPrompt?: string) => string[];
+  interactiveArgs: (opts?: InteractiveLaunchOptions) => string[];
   supportsSystemPromptFlag: boolean;
+  supportsExplicitSessionId: boolean;
   oneShotFormat: StreamFormat;
   oneShotArgs: (task: string) => string[] | null;
 }
@@ -32,8 +39,19 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     binary: 'claude',
     versionArgs: ['--version'],
     supportsSystemPromptFlag: true,
-    interactiveArgs: (bootstrapPrompt?: string) =>
-      bootstrapPrompt ? ['--append-system-prompt', bootstrapPrompt] : [],
+    supportsExplicitSessionId: true,
+    interactiveArgs: (opts?: InteractiveLaunchOptions) => {
+      const args: string[] = [];
+      if (opts?.resumeSessionId) {
+        args.push('--resume', opts.resumeSessionId);
+      } else if (opts?.sessionId) {
+        args.push('--session-id', opts.sessionId);
+      }
+      if (opts?.bootstrapPrompt) {
+        args.push('--append-system-prompt', opts.bootstrapPrompt);
+      }
+      return args;
+    },
     oneShotFormat: 'claude-stream',
     oneShotArgs: (task: string) => [
       '--output-format',
@@ -50,7 +68,9 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     binary: 'agy',
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
-    interactiveArgs: () => [],
+    supportsExplicitSessionId: false,
+    interactiveArgs: (opts?: InteractiveLaunchOptions) =>
+      opts?.resumeSessionId ? ['--conversation', opts.resumeSessionId] : [],
     oneShotFormat: 'agy-stream',
     oneShotArgs: (task: string) => ['--output-format', 'stream-json', '-p', task],
   },
@@ -60,7 +80,9 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     binary: 'opencode',
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
-    interactiveArgs: () => [],
+    supportsExplicitSessionId: false,
+    interactiveArgs: (opts?: InteractiveLaunchOptions) =>
+      opts?.resumeSessionId ? ['--session', opts.resumeSessionId] : [],
     oneShotFormat: 'tty',
     oneShotArgs: (task: string) => ['run', '--thinking', task],
   },
@@ -126,4 +148,54 @@ export async function checkInstalledAgents(): Promise<AgentStatus[]> {
         })
     )
   );
+}
+
+export async function listRecentCliSessionIds(agentId: AgentId, cwd: string): Promise<string[]> {
+  const env = { ...process.env, PATH: buildAugmentedPath() };
+
+  if (agentId === 'agy') {
+    const bin = resolveAgentBinary('agy');
+    return new Promise((resolve) => {
+      cp.execFile(
+        bin,
+        ['conversations', 'list', '--sort', 'age', '--limit', '10'],
+        { timeout: 3000, cwd, env },
+        (err, stdout) => {
+          if (err || !stdout) return resolve([]);
+          const ids: string[] = [];
+          for (const line of stdout.split(/\r?\n/)) {
+            const match = line.match(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
+            if (match) ids.push(match[1]);
+          }
+          resolve(ids);
+        }
+      );
+    });
+  }
+
+  if (agentId === 'opencode') {
+    const bin = resolveAgentBinary('opencode');
+    return new Promise((resolve) => {
+      cp.execFile(
+        bin,
+        ['session', 'list', '--format', 'json', '-n', '10'],
+        { timeout: 3000, cwd, env },
+        (err, stdout) => {
+          if (err || !stdout) return resolve([]);
+          try {
+            const parsed = JSON.parse(stdout) as Array<{ id?: string; directory?: string }>;
+            if (!Array.isArray(parsed)) return resolve([]);
+            const matching = parsed
+              .filter((s) => typeof s.id === 'string' && (!s.directory || s.directory === cwd))
+              .map((s) => s.id as string);
+            resolve(matching);
+          } catch {
+            resolve([]);
+          }
+        }
+      );
+    });
+  }
+
+  return [];
 }

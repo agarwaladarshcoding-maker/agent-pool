@@ -1,9 +1,11 @@
+import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
 import {
   AGENTS,
   type AgentDefinition,
   type AgentId,
   buildAugmentedPath,
+  listRecentCliSessionIds,
   resolveAgentBinary,
 } from './agents';
 import { PoolServer, type SpawnRequest, type SpawnResponse } from './pool-server';
@@ -28,7 +30,8 @@ export type ChatSessionEvent =
     }
   | { type: 'node:remove'; chatId: string; id: string }
   | { type: 'pty:data'; chatId: string; id: string; data: string }
-  | { type: 'pty:exit'; chatId: string; id: string; exitCode: number };
+  | { type: 'pty:exit'; chatId: string; id: string; exitCode: number }
+  | { type: 'session:cliId'; chatId: string; cliSessionId: string };
 
 interface ActiveWorker {
   output: string;
@@ -40,22 +43,26 @@ export class ChatSession extends EventEmitter {
   public readonly chatId: string;
   public readonly orchestratorNodeId: string;
   public readonly poolServer: PoolServer;
+  public cliSessionId?: string;
 
   private readonly ptyManager: PtyManager;
   private readonly orchestratorId: AgentId;
   private readonly allowedWorkers: Set<AgentId>;
   private readonly cwd: string;
   private readonly initialPrompt?: string;
+  private readonly isResume: boolean;
   private readonly agentRegistry: Record<AgentId, AgentDefinition>;
 
   private readonly activeWorkers = new Map<string, ActiveWorker>();
   private readonly nodePositions = new Map<string, { x: number; y: number }>();
+  private baselineCliSessionIds = new Set<string>();
   private workerCounter = 0;
   private activeWorkerSlots = 0;
   private orchestratorStarted = false;
   private bootstrapSent = false;
   private initialPromptSent = false;
   private bootstrapTimer: NodeJS.Timeout | null = null;
+  private discoverTimer: NodeJS.Timeout | null = null;
   private orchOutputBuf = '';
   private disposed = false;
 
@@ -66,6 +73,8 @@ export class ChatSession extends EventEmitter {
     allowedWorkers: AgentId[];
     cwd: string;
     initialPrompt?: string;
+    cliSessionId?: string;
+    isResume?: boolean;
     agentRegistry?: Record<AgentId, AgentDefinition>;
   }) {
     super();
@@ -76,7 +85,15 @@ export class ChatSession extends EventEmitter {
     this.allowedWorkers = new Set(opts.allowedWorkers);
     this.cwd = opts.cwd;
     this.initialPrompt = opts.initialPrompt?.trim() || undefined;
+    this.isResume = Boolean(opts.isResume && opts.cliSessionId);
     this.agentRegistry = opts.agentRegistry ?? AGENTS;
+
+    const orch = this.agentRegistry[this.orchestratorId];
+    if (opts.cliSessionId) {
+      this.cliSessionId = opts.cliSessionId;
+    } else if (orch?.supportsExplicitSessionId) {
+      this.cliSessionId = crypto.randomUUID();
+    }
 
     this.poolServer = new PoolServer((req) => this.handleSpawnRequest(req));
 
@@ -106,6 +123,14 @@ export class ChatSession extends EventEmitter {
     const orch = this.agentRegistry[this.orchestratorId];
     if (!orch) return;
 
+    if (this.cliSessionId) {
+      this.emit('ui', {
+        type: 'session:cliId',
+        chatId: this.chatId,
+        cliSessionId: this.cliSessionId,
+      } satisfies ChatSessionEvent);
+    }
+
     const pos = { x: 40, y: 40 };
     this.nodePositions.set(this.orchestratorNodeId, pos);
     this.emit('ui', {
@@ -129,8 +154,17 @@ export class ChatSession extends EventEmitter {
     const orch = this.agentRegistry[this.orchestratorId];
     if (!orch) return;
 
+    if (!this.cliSessionId && !orch.supportsExplicitSessionId) {
+      const existing = await listRecentCliSessionIds(this.orchestratorId, this.cwd);
+      this.baselineCliSessionIds = new Set(existing);
+    }
+
     const bootstrap = this.getBootstrapMessage();
-    const args = orch.supportsSystemPromptFlag ? orch.interactiveArgs(bootstrap) : orch.interactiveArgs();
+    const args = orch.interactiveArgs({
+      bootstrapPrompt: orch.supportsSystemPromptFlag ? bootstrap : undefined,
+      sessionId: !this.isResume ? this.cliSessionId : undefined,
+      resumeSessionId: this.isResume ? this.cliSessionId : undefined,
+    });
     const bin = resolveAgentBinary(orch.binary);
 
     await this.ptyManager.spawn({
@@ -150,6 +184,10 @@ export class ChatSession extends EventEmitter {
     if (!orch.supportsSystemPromptFlag && !this.bootstrapSent) {
       this.scheduleBootstrap(2800);
     }
+
+    if (!this.cliSessionId && !orch.supportsExplicitSessionId) {
+      this.scheduleCliSessionDiscovery(6000);
+    }
   }
 
   public writeToNode(id: string, data: string): void {
@@ -158,6 +196,28 @@ export class ChatSession extends EventEmitter {
 
   public resizeNode(id: string, cols: number, rows: number): void {
     this.ptyManager.resize(id, cols, rows);
+  }
+
+  private scheduleCliSessionDiscovery(delayMs: number): void {
+    if (this.disposed || this.cliSessionId) return;
+    if (this.discoverTimer) {
+      clearTimeout(this.discoverTimer);
+    }
+    this.discoverTimer = setTimeout(async () => {
+      if (this.disposed || this.cliSessionId) return;
+      const latest = await listRecentCliSessionIds(this.orchestratorId, this.cwd);
+      const created = latest.find((sid) => !this.baselineCliSessionIds.has(sid));
+      if (created && !this.disposed) {
+        this.cliSessionId = created;
+        this.emit('ui', {
+          type: 'session:cliId',
+          chatId: this.chatId,
+          cliSessionId: created,
+        } satisfies ChatSessionEvent);
+      } else if (!this.disposed) {
+        this.scheduleCliSessionDiscovery(8000);
+      }
+    }, delayMs);
   }
 
   private sendLine(text: string): void {
@@ -365,6 +425,10 @@ export class ChatSession extends EventEmitter {
     if (this.bootstrapTimer) {
       clearTimeout(this.bootstrapTimer);
       this.bootstrapTimer = null;
+    }
+    if (this.discoverTimer) {
+      clearTimeout(this.discoverTimer);
+      this.discoverTimer = null;
     }
     this.ptyManager.off('data', this.onPtyData);
     this.ptyManager.off('exit', this.onPtyExit);

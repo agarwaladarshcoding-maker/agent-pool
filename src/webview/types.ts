@@ -13,6 +13,8 @@ export interface ChatRecord {
   orchestratorId: AgentStatus['id'];
   allowedWorkers: AgentStatus['id'][];
   activeView: ViewMode;
+  isLive: boolean;
+  cliSessionId?: string;
   mapAgents: MapAgentRecord[];
   completedWorkers: number;
 }

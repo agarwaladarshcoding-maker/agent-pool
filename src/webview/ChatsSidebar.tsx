@@ -48,7 +48,10 @@ export function ChatsSidebar({
     const filtered = chats.filter(
       (c) =>
         c.workspaceName === workspaceName &&
-        (!q || c.title.toLowerCase().includes(q) || c.orchestratorId.toLowerCase().includes(q))
+        (!q ||
+          c.title.toLowerCase().includes(q) ||
+          c.orchestratorId.toLowerCase().includes(q) ||
+          (c.cliSessionId?.toLowerCase().includes(q) ?? false))
     );
     return filtered.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -116,7 +119,7 @@ export function ChatsSidebar({
           visibleChats.map((chat) => {
             const isActive = chat.id === activeChatId;
             const orch = chat.mapAgents.find((a) => a.role === 'orchestrator');
-            const exited = orch && typeof orch.exitCode === 'number';
+            const exited = !chat.isLive || (orch && typeof orch.exitCode === 'number');
             const workers = chat.mapAgents.filter((a) => a.role === 'worker').length;
             const isEditing = editingId === chat.id;
 
@@ -126,6 +129,11 @@ export function ChatsSidebar({
                 role="button"
                 tabIndex={0}
                 className={`ap-chat-item ${isActive ? 'ap-chat-item-active' : ''}`}
+                title={
+                  chat.cliSessionId
+                    ? `CLI session: ${chat.cliSessionId}${chat.isLive ? '' : ' (click to resume)'}`
+                    : chat.title
+                }
                 onClick={() => {
                   if (!isEditing) onSelectChat(chat.id);
                 }}
@@ -159,9 +167,7 @@ export function ChatsSidebar({
                     />
                   ) : (
                     <div className="ap-chat-item-title-row">
-                      <span className="ap-chat-item-title" title={chat.title}>
-                        {chat.title}
-                      </span>
+                      <span className="ap-chat-item-title">{chat.title}</span>
                       {chat.pinned ? <Pin size={11} className="ap-pinned-icon" /> : null}
                     </div>
                   )}
@@ -169,9 +175,11 @@ export function ChatsSidebar({
                     <span>{orch?.title ?? chat.orchestratorId}</span>
                     <span>·</span>
                     <span>
-                      {workers > 0
-                        ? `${workers} running`
-                        : formatAge(chat.createdAt, now)}
+                      {!chat.isLive
+                        ? `saved · ${formatAge(chat.createdAt, now)}`
+                        : workers > 0
+                          ? `${workers} running`
+                          : formatAge(chat.createdAt, now)}
                     </span>
                   </div>
                 </div>
@@ -202,7 +210,7 @@ export function ChatsSidebar({
                     type="button"
                     className="ap-chat-action-btn ap-chat-action-close"
                     aria-label={`Close ${chat.title}`}
-                    title="Close session"
+                    title="Delete session"
                     onClick={() => onCloseChat(chat.id)}
                   >
                     <X size={12} />

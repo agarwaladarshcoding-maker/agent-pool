@@ -23,7 +23,7 @@ export function ChatHeader({
   const [draft, setDraft] = useState('');
 
   const orch = activeChat?.mapAgents.find((a) => a.role === 'orchestrator');
-  const exited = orch && typeof orch.exitCode === 'number';
+  const exited = !activeChat?.isLive || (orch && typeof orch.exitCode === 'number');
   const workerCount = activeChat
     ? activeChat.mapAgents.filter((a) => a.role === 'worker').length
     : 0;
@@ -103,6 +103,12 @@ export function ChatHeader({
             >
               <Pin size={12} />
             </button>
+
+            {activeChat.cliSessionId ? (
+              <span className="ap-session-id-pill" title={`Session ID: ${activeChat.cliSessionId}`}>
+                #{activeChat.cliSessionId.slice(0, 8)}
+              </span>
+            ) : null}
 
             {activeChat.allowedWorkers.length > 0 ? (
               <span className="ap-allowed-pill" title="Allowed subagents">
