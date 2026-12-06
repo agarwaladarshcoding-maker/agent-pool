@@ -9,6 +9,7 @@ export interface SpawnPtyOptions {
   args: string[];
   cwd: string;
   env?: Record<string, string>;
+  omitEnv?: string[];
   cols?: number;
   rows?: number;
 }
@@ -126,6 +127,11 @@ export class PtyManager extends EventEmitter {
     }
     if (opts.env) {
       Object.assign(mergedEnv, opts.env);
+    }
+    if (opts.omitEnv) {
+      for (const key of opts.omitEnv) {
+        delete mergedEnv[key];
+      }
     }
     mergedEnv.TERM = mergedEnv.TERM || 'xterm-256color';
     mergedEnv.COLORTERM = mergedEnv.COLORTERM || 'truecolor';

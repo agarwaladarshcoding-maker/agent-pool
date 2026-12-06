@@ -1,0 +1,291 @@
+import { EventEmitter } from 'events';
+import {
+  AGENTS,
+  type AgentDefinition,
+  type AgentId,
+  buildAugmentedPath,
+  resolveAgentBinary,
+} from './agents';
+import { PoolServer, type SpawnRequest, type SpawnResponse } from './pool-server';
+import { PtyManager } from './pty-manager';
+import { stripAnsi } from './strip-ansi';
+
+export type ChatSessionEvent =
+  | {
+      type: 'node:add';
+      node: {
+        id: string;
+        title: string;
+        role: 'orchestrator' | 'worker';
+        x: number;
+        y: number;
+        parentId?: string;
+      };
+    }
+  | { type: 'node:remove'; id: string }
+  | { type: 'pty:data'; id: string; data: string }
+  | { type: 'pty:exit'; id: string; exitCode: number };
+
+interface ActiveWorker {
+  output: string;
+  resolve: (res: SpawnResponse) => void;
+}
+
+export class ChatSession extends EventEmitter {
+  public readonly orchestratorNodeId = 'orchestrator';
+  public readonly poolServer: PoolServer;
+
+  private readonly ptyManager: PtyManager;
+  private readonly orchestratorId: AgentId;
+  private readonly allowedWorkers: Set<AgentId>;
+  private readonly cwd: string;
+  private readonly agentRegistry: Record<AgentId, AgentDefinition>;
+
+  private readonly activeWorkers = new Map<string, ActiveWorker>();
+  private readonly nodePositions = new Map<string, { x: number; y: number }>();
+  private workerCounter = 0;
+  private activeWorkerSlots = 0;
+  private orchestratorStarted = false;
+  private bootstrapSent = false;
+  private bootstrapTimer: NodeJS.Timeout | null = null;
+  private disposed = false;
+
+  constructor(opts: {
+    ptyManager: PtyManager;
+    orchestratorId: AgentId;
+    allowedWorkers: AgentId[];
+    cwd: string;
+    agentRegistry?: Record<AgentId, AgentDefinition>;
+  }) {
+    super();
+    this.ptyManager = opts.ptyManager;
+    this.orchestratorId = opts.orchestratorId;
+    this.allowedWorkers = new Set(opts.allowedWorkers);
+    this.cwd = opts.cwd;
+    this.agentRegistry = opts.agentRegistry ?? AGENTS;
+
+    this.poolServer = new PoolServer((req) => this.handleSpawnRequest(req));
+
+    this.ptyManager.on('data', this.onPtyData);
+    this.ptyManager.on('exit', this.onPtyExit);
+  }
+
+  public getBootstrapMessage(): string {
+    const allowedList =
+      this.allowedWorkers.size > 0
+        ? Array.from(this.allowedWorkers)
+            .map((id) => `${id} (${this.agentRegistry[id]?.displayName ?? id})`)
+            .join(', ')
+        : 'none';
+
+    return (
+      `You can delegate a task by running \`pool spawn <agent> "<task>"\` in the shell. ` +
+      `The allowed agents are: ${allowedList}. ` +
+      `The command blocks until the worker finishes and prints the result to stdout. ` +
+      `Use it when a task suits another agent.`
+    );
+  }
+
+  public start(): void {
+    const orch = this.agentRegistry[this.orchestratorId];
+    if (!orch) return;
+
+    const pos = { x: 80, y: 80 };
+    this.nodePositions.set(this.orchestratorNodeId, pos);
+    this.emit('ui', {
+      type: 'node:add',
+      node: {
+        id: this.orchestratorNodeId,
+        title: orch.displayName,
+        role: 'orchestrator',
+        x: pos.x,
+        y: pos.y,
+      },
+    } satisfies ChatSessionEvent);
+  }
+
+  public async onNodeReady(id: string, cols: number, rows: number): Promise<void> {
+    if (id !== this.orchestratorNodeId || this.orchestratorStarted) return;
+    this.orchestratorStarted = true;
+
+    const orch = this.agentRegistry[this.orchestratorId];
+    if (!orch) return;
+
+    const bootstrap = this.getBootstrapMessage();
+    const args = orch.supportsSystemPromptFlag ? orch.interactiveArgs(bootstrap) : orch.interactiveArgs();
+    const bin = resolveAgentBinary(orch.binary);
+
+    await this.ptyManager.spawn({
+      id: this.orchestratorNodeId,
+      file: bin,
+      args,
+      cwd: this.cwd,
+      env: {
+        PATH: buildAugmentedPath([this.poolServer.tempDir]),
+        POOL_SOCKET: this.poolServer.socketPath,
+        POOL_NODE_ID: this.orchestratorNodeId,
+      },
+      cols: cols || 76,
+      rows: rows || 18,
+    });
+
+    if (!orch.supportsSystemPromptFlag && !this.bootstrapSent) {
+      // Fallback timeout in case initial output settles slowly
+      this.scheduleBootstrap(2800);
+    }
+  }
+
+  public writeToNode(id: string, data: string): void {
+    this.ptyManager.write(id, data);
+  }
+
+  public resizeNode(id: string, cols: number, rows: number): void {
+    this.ptyManager.resize(id, cols, rows);
+  }
+
+  private scheduleBootstrap(delayMs: number): void {
+    if (this.bootstrapSent || this.disposed) return;
+    if (this.bootstrapTimer) {
+      clearTimeout(this.bootstrapTimer);
+    }
+    this.bootstrapTimer = setTimeout(() => {
+      if (this.bootstrapSent || this.disposed) return;
+      this.bootstrapSent = true;
+      const msg = this.getBootstrapMessage();
+      this.ptyManager.write(this.orchestratorNodeId, msg);
+      setTimeout(() => {
+        if (!this.disposed) {
+          this.ptyManager.write(this.orchestratorNodeId, '\r');
+        }
+      }, 120);
+    }, delayMs);
+  }
+
+  private async handleSpawnRequest(req: SpawnRequest): Promise<SpawnResponse> {
+    const agentId = req.agent as AgentId;
+    if (!this.allowedWorkers.has(agentId)) {
+      const allowed = Array.from(this.allowedWorkers).join(', ') || 'none';
+      return {
+        ok: false,
+        error: `Agent "${req.agent}" is not in allowed workers (${allowed}).`,
+      };
+    }
+
+    const agentDef = this.agentRegistry[agentId];
+    if (!agentDef) {
+      return { ok: false, error: `Unknown agent "${req.agent}".` };
+    }
+
+    const oneShotArgs = agentDef.oneShotArgs(req.task);
+    if (!oneShotArgs) {
+      return {
+        ok: false,
+        error: `Agent "${req.agent}" is orchestrator-only and has no one-shot mode.`,
+      };
+    }
+
+    const workerId = `worker-${++this.workerCounter}`;
+    const parentPos = this.nodePositions.get(req.parentId) ?? { x: 80, y: 80 };
+    const slot = this.activeWorkerSlots++;
+    const workerPos = {
+      x: parentPos.x + 640,
+      y: parentPos.y + slot * 380,
+    };
+    this.nodePositions.set(workerId, workerPos);
+
+    this.emit('ui', {
+      type: 'node:add',
+      node: {
+        id: workerId,
+        title: agentDef.displayName,
+        role: 'worker',
+        x: workerPos.x,
+        y: workerPos.y,
+        parentId: req.parentId,
+      },
+    } satisfies ChatSessionEvent);
+
+    return new Promise<SpawnResponse>((resolve) => {
+      this.activeWorkers.set(workerId, { output: '', resolve });
+
+      const bin = resolveAgentBinary(agentDef.binary);
+      this.ptyManager
+        .spawn({
+          id: workerId,
+          file: bin,
+          args: oneShotArgs,
+          cwd: this.cwd,
+          env: {
+            PATH: buildAugmentedPath(),
+          },
+          omitEnv: ['POOL_SOCKET', 'POOL_NODE_ID'],
+          cols: 76,
+          rows: 18,
+        })
+        .catch((err) => {
+          this.activeWorkers.delete(workerId);
+          this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
+          this.nodePositions.delete(workerId);
+          this.emit('ui', { type: 'node:remove', id: workerId } satisfies ChatSessionEvent);
+          resolve({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+    });
+  }
+
+  private onPtyData = (id: string, data: string): void => {
+    if (this.disposed) return;
+
+    if (id === this.orchestratorNodeId && !this.bootstrapSent) {
+      const orch = this.agentRegistry[this.orchestratorId];
+      if (orch && !orch.supportsSystemPromptFlag) {
+        this.scheduleBootstrap(1200);
+      }
+    }
+
+    const worker = this.activeWorkers.get(id);
+    if (worker) {
+      worker.output += data;
+    }
+
+    this.emit('ui', { type: 'pty:data', id, data } satisfies ChatSessionEvent);
+  };
+
+  private onPtyExit = (id: string, exitCode: number): void => {
+    if (this.disposed) return;
+
+    const worker = this.activeWorkers.get(id);
+    if (worker) {
+      this.activeWorkers.delete(id);
+      this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
+      this.nodePositions.delete(id);
+      this.emit('ui', { type: 'node:remove', id } satisfies ChatSessionEvent);
+      worker.resolve({
+        ok: true,
+        output: stripAnsi(worker.output),
+        exitCode,
+      });
+      return;
+    }
+
+    this.emit('ui', { type: 'pty:exit', id, exitCode } satisfies ChatSessionEvent);
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    if (this.bootstrapTimer) {
+      clearTimeout(this.bootstrapTimer);
+      this.bootstrapTimer = null;
+    }
+    this.ptyManager.off('data', this.onPtyData);
+    this.ptyManager.off('exit', this.onPtyExit);
+    for (const [id, worker] of this.activeWorkers.entries()) {
+      this.ptyManager.kill(id);
+      worker.resolve({ ok: false, error: 'Session disposed before worker completed.' });
+    }
+    this.activeWorkers.clear();
+    this.poolServer.dispose();
+  }
+}

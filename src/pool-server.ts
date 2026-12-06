@@ -1,0 +1,157 @@
+import * as fs from 'fs';
+import * as net from 'net';
+import * as os from 'os';
+import * as path from 'path';
+import { resolveNodeBinary } from './pty-manager';
+
+export interface SpawnRequest {
+  agent: string;
+  task: string;
+  parentId: string;
+}
+
+export interface SpawnResponse {
+  ok: boolean;
+  output?: string;
+  exitCode?: number;
+  error?: string;
+}
+
+export type SpawnHandler = (req: SpawnRequest) => Promise<SpawnResponse>;
+
+export class PoolServer {
+  public readonly tempDir: string;
+  public readonly socketPath: string;
+  private readonly server: net.Server;
+
+  constructor(handler: SpawnHandler) {
+    this.tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-pool-'));
+    this.socketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\agent-pool-${process.pid}-${Date.now()}`
+        : path.join(this.tempDir, 'pool.sock');
+
+    this.writeShim();
+
+    this.server = net.createServer((conn) => {
+      let buffer = '';
+      conn.setEncoding('utf8');
+
+      conn.on('data', async (chunk: string) => {
+        buffer += chunk;
+        const nl = buffer.indexOf('\n');
+        if (nl === -1) return;
+
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+
+        let response: SpawnResponse;
+        try {
+          const parsed = JSON.parse(line) as Partial<SpawnRequest>;
+          if (!parsed.agent || !parsed.task || !parsed.parentId) {
+            response = { ok: false, error: 'Invalid spawn request payload.' };
+          } else {
+            response = await handler({
+              agent: String(parsed.agent),
+              task: String(parsed.task),
+              parentId: String(parsed.parentId),
+            });
+          }
+        } catch (err) {
+          response = {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+
+        if (!conn.destroyed) {
+          conn.end(JSON.stringify(response) + '\n');
+        }
+      });
+    });
+
+    this.server.listen(this.socketPath);
+  }
+
+  private writeShim(): void {
+    const nodeBin = resolveNodeBinary();
+    const shimPath = path.join(this.tempDir, 'pool');
+
+    const shimCode = `#!${nodeBin}
+'use strict';
+const net = require('net');
+
+const args = process.argv.slice(2);
+if (args[0] !== 'spawn' || !args[1] || args.length < 3) {
+  process.stderr.write('Usage: pool spawn <agent> "<task>"\\n');
+  process.exit(1);
+}
+
+const agent = args[1];
+const task = args.slice(2).join(' ');
+const socketPath = process.env.POOL_SOCKET;
+const parentId = process.env.POOL_NODE_ID;
+
+if (!socketPath || !parentId) {
+  process.stderr.write('Error: POOL_SOCKET or POOL_NODE_ID is not set.\\n');
+  process.exit(1);
+}
+
+const client = net.createConnection(socketPath, () => {
+  client.write(JSON.stringify({ agent, task, parentId }) + '\\n');
+});
+
+let buf = '';
+client.setEncoding('utf8');
+client.on('data', (chunk) => {
+  buf += chunk;
+  const nl = buf.indexOf('\\n');
+  if (nl === -1) return;
+  const line = buf.slice(0, nl);
+  try {
+    const res = JSON.parse(line);
+    if (!res.ok) {
+      process.stderr.write('pool spawn error: ' + (res.error || 'unknown error') + '\\n');
+      process.exit(1);
+    }
+    const output = res.output || '';
+    const exitCode = typeof res.exitCode === 'number' ? res.exitCode : 0;
+    if (output) {
+      process.stdout.write(output + '\\n');
+    }
+    process.stdout.write('[worker exit code: ' + exitCode + ']\\n');
+    process.exit(exitCode);
+  } catch (err) {
+    process.stderr.write('pool protocol error: ' + String(err) + '\\n');
+    process.exit(1);
+  }
+});
+
+client.on('error', (err) => {
+  process.stderr.write('pool connection error: ' + err.message + '\\n');
+  process.exit(1);
+});
+`;
+
+    fs.writeFileSync(shimPath, shimCode, { mode: 0o755 });
+    fs.chmodSync(shimPath, 0o755);
+
+    if (process.platform === 'win32') {
+      const cmdPath = path.join(this.tempDir, 'pool.cmd');
+      fs.writeFileSync(cmdPath, `@echo off\r\n"${nodeBin}" "${shimPath}" %*\r\n`);
+    }
+  }
+
+  dispose(): void {
+    try {
+      this.server.close();
+    } catch {
+      // ignore
+    }
+    try {
+      fs.rmSync(this.tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+}

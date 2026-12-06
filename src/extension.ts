@@ -1,21 +1,9 @@
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import {
-  AGENTS,
-  type AgentId,
-  buildAugmentedPath,
-  checkInstalledAgents,
-  resolveAgentBinary,
-} from './agents';
+import { AGENTS, type AgentId, checkInstalledAgents } from './agents';
+import { ChatSession, type ChatSessionEvent } from './chat-session';
 import { PtyManager } from './pty-manager';
-
-interface PendingSpawn {
-  file: string;
-  args: string[];
-  cwd: string;
-  env: Record<string, string>;
-}
 
 export function activate(context: vscode.ExtensionContext): void {
   const disposable = vscode.commands.registerCommand('agentPool.newChat', () => {
@@ -32,17 +20,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
 
     const ptyManager = new PtyManager(context.extensionPath);
-    const pendingSpawns = new Map<string, PendingSpawn>();
-    const spawnedIds = new Set<string>();
-
-    ptyManager.on('data', (id: string, data: string) => {
-      panel.webview.postMessage({ type: 'pty:data', id, data });
-    });
-
-    ptyManager.on('exit', (id: string, exitCode: number) => {
-      panel.webview.postMessage({ type: 'pty:exit', id, exitCode });
-    });
-
+    let session: ChatSession | null = null;
     const cwd =
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
 
@@ -55,61 +33,40 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case 'chat:start': {
+          if (session) return;
           const orchId = msg.orchestratorId as AgentId;
-          const agent = AGENTS[orchId];
-          if (!agent) return;
+          if (!AGENTS[orchId]) return;
+          const allowedWorkers = Array.isArray(msg.allowedWorkers)
+            ? (msg.allowedWorkers.filter((id: unknown) => typeof id === 'string' && id in AGENTS) as AgentId[])
+            : [];
 
-          const nodeId = 'orchestrator';
-          const bin = resolveAgentBinary(agent.binary);
-          pendingSpawns.set(nodeId, {
-            file: bin,
-            args: agent.interactiveArgs(),
+          session = new ChatSession({
+            ptyManager,
+            orchestratorId: orchId,
+            allowedWorkers,
             cwd,
-            env: {
-              PATH: buildAugmentedPath(),
-            },
           });
-
-          panel.webview.postMessage({
-            type: 'node:add',
-            node: {
-              id: nodeId,
-              title: agent.displayName,
-              role: 'orchestrator',
-              x: 80,
-              y: 80,
-            },
+          session.on('ui', (event: ChatSessionEvent) => {
+            panel.webview.postMessage(event);
           });
+          session.start();
           break;
         }
-        case 'pty:nodeReady': {
-          if (spawnedIds.has(msg.id)) return;
-          const spec = pendingSpawns.get(msg.id);
-          if (!spec) return;
-          pendingSpawns.delete(msg.id);
-          spawnedIds.add(msg.id);
-
-          await ptyManager.spawn({
-            id: msg.id,
-            file: spec.file,
-            args: spec.args,
-            cwd: spec.cwd,
-            env: spec.env,
-            cols: msg.cols || 76,
-            rows: msg.rows || 18,
-          });
+        case 'pty:nodeReady':
+          await session?.onNodeReady(msg.id, msg.cols, msg.rows);
           break;
-        }
         case 'pty:write':
-          ptyManager.write(msg.id, msg.data);
+          session?.writeToNode(msg.id, msg.data);
           break;
         case 'pty:resize':
-          ptyManager.resize(msg.id, msg.cols, msg.rows);
+          session?.resizeNode(msg.id, msg.cols, msg.rows);
           break;
       }
     });
 
     panel.onDidDispose(() => {
+      session?.dispose();
+      session = null;
       ptyManager.dispose();
     });
 
