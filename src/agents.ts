@@ -2,6 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { StreamFormat } from './stream-formatter';
 
 export type AgentId = 'claude' | 'agy' | 'opencode';
 
@@ -12,6 +13,7 @@ export interface AgentDefinition {
   versionArgs: string[];
   interactiveArgs: (bootstrapPrompt?: string) => string[];
   supportsSystemPromptFlag: boolean;
+  oneShotFormat: StreamFormat;
   oneShotArgs: (task: string) => string[] | null;
 }
 
@@ -32,7 +34,15 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     supportsSystemPromptFlag: true,
     interactiveArgs: (bootstrapPrompt?: string) =>
       bootstrapPrompt ? ['--append-system-prompt', bootstrapPrompt] : [],
-    oneShotArgs: (task: string) => ['-p', task],
+    oneShotFormat: 'claude-stream',
+    oneShotArgs: (task: string) => [
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--include-partial-messages',
+      '-p',
+      task,
+    ],
   },
   agy: {
     id: 'agy',
@@ -41,7 +51,8 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
     interactiveArgs: () => [],
-    oneShotArgs: (task: string) => ['-p', task],
+    oneShotFormat: 'agy-stream',
+    oneShotArgs: (task: string) => ['--output-format', 'stream-json', '-p', task],
   },
   opencode: {
     id: 'opencode',
@@ -50,7 +61,8 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
     interactiveArgs: () => [],
-    oneShotArgs: (task: string) => ['run', task],
+    oneShotFormat: 'tty',
+    oneShotArgs: (task: string) => ['run', '--thinking', task],
   },
 };
 

@@ -1031,9 +1031,19 @@ body,
   border-color: transparent !important;
 }
 
+.ap-resize-line.right {
+  width: 6px !important;
+  border-right-width: 6px !important;
+}
+
+.ap-resize-line.bottom {
+  height: 6px !important;
+  border-bottom-width: 6px !important;
+}
+
 .ap-resize-handle {
-  width: 9px !important;
-  height: 9px !important;
+  width: 10px !important;
+  height: 10px !important;
   border-radius: 2px !important;
   background: var(--ag-accent-hover) !important;
   border: 1px solid var(--ag-bg-terminal) !important;

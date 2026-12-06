@@ -24,18 +24,39 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
 
       if (msg.type === 'node:add' && msg.node) {
         const { id, title, role, x, y, parentId, startedAt } = msg.node;
-        setNodes((prev) => [
-          ...prev,
-          {
-            id,
-            type: 'terminal',
-            position: { x, y },
-            width: 560,
-            height: 340,
-            dragHandle: '.terminal-drag-handle',
-            data: { id, title, role, startedAt },
-          },
-        ]);
+        setNodes((prev) => {
+          let spawnX = x;
+          let spawnY = y;
+          if (parentId) {
+            const parent = prev.find((n) => n.id === parentId);
+            if (parent) {
+              const parentWidth =
+                typeof parent.width === 'number'
+                  ? parent.width
+                  : typeof parent.measured?.width === 'number'
+                    ? parent.measured.width
+                    : 560;
+              const existingWorkers = prev.filter(
+                (n) => (n.data as { role?: string } | undefined)?.role === 'worker'
+              ).length;
+              spawnX = parent.position.x + parentWidth + 60;
+              spawnY = parent.position.y + existingWorkers * 370;
+            }
+          }
+          return [
+            ...prev,
+            {
+              id,
+              type: 'terminal',
+              position: { x: spawnX, y: spawnY },
+              width: 560,
+              height: 340,
+              draggable: true,
+              dragHandle: '.terminal-drag-handle',
+              data: { id, title, role, startedAt },
+            },
+          ];
+        });
         if (parentId) {
           setEdges((prev) => [
             ...prev,

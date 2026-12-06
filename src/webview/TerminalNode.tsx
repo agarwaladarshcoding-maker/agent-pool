@@ -1,5 +1,11 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
+import {
+  Handle,
+  NodeResizeControl,
+  Position,
+  ResizeControlVariant,
+  type NodeProps,
+} from '@xyflow/react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Eraser, SquareTerminal, OctagonX } from 'lucide-react';
@@ -121,14 +127,28 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
       className={`ap-node ${isWorker ? 'ap-node-worker' : 'ap-node-orchestrator'}`}
       style={{ width: width ?? NODE_WIDTH, height: height ?? NODE_HEIGHT }}
     >
-      <NodeResizer
-        isVisible
+      <NodeResizeControl
+        position="right"
+        variant={ResizeControlVariant.Line}
+        minWidth={320}
+        maxWidth={1400}
+        className="ap-resize-line"
+      />
+      <NodeResizeControl
+        position="bottom"
+        variant={ResizeControlVariant.Line}
+        minHeight={200}
+        maxHeight={900}
+        className="ap-resize-line"
+      />
+      <NodeResizeControl
+        position="bottom-right"
+        variant={ResizeControlVariant.Handle}
         minWidth={320}
         minHeight={200}
         maxWidth={1400}
         maxHeight={900}
-        handleClassName="ap-resize-handle"
-        lineClassName="ap-resize-line"
+        className="ap-resize-handle"
       />
       <Handle type="target" position={Position.Left} className="ap-handle" isConnectable={false} />
       <div className="ap-titlebar terminal-drag-handle">

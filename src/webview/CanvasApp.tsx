@@ -69,6 +69,7 @@ export function CanvasApp({
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        nodesDraggable={true}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         deleteKeyCode={null}

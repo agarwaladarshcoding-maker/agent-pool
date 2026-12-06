@@ -8,6 +8,7 @@ import {
 } from './agents';
 import { PoolServer, type SpawnRequest, type SpawnResponse } from './pool-server';
 import { PtyManager } from './pty-manager';
+import { WorkerStreamAdapter } from './stream-formatter';
 import { stripAnsi } from './strip-ansi';
 
 export type ChatSessionEvent =
@@ -31,6 +32,7 @@ export type ChatSessionEvent =
 
 interface ActiveWorker {
   output: string;
+  streamAdapter: WorkerStreamAdapter;
   resolve: (res: SpawnResponse) => void;
 }
 
@@ -250,7 +252,8 @@ export class ChatSession extends EventEmitter {
     } satisfies ChatSessionEvent);
 
     return new Promise<SpawnResponse>((resolve) => {
-      this.activeWorkers.set(workerId, { output: '', resolve });
+      const streamAdapter = new WorkerStreamAdapter(agentDef.oneShotFormat);
+      this.activeWorkers.set(workerId, { output: '', streamAdapter, resolve });
 
       const bin = resolveAgentBinary(agentDef.binary);
       this.ptyManager
@@ -299,6 +302,16 @@ export class ChatSession extends EventEmitter {
     const worker = this.activeWorkers.get(id);
     if (worker) {
       worker.output += data;
+      const formatted = worker.streamAdapter.feed(data);
+      if (formatted) {
+        this.emit('ui', {
+          type: 'pty:data',
+          chatId: this.chatId,
+          id,
+          data: formatted,
+        } satisfies ChatSessionEvent);
+      }
+      return;
     }
 
     this.emit('ui', {
@@ -314,6 +327,15 @@ export class ChatSession extends EventEmitter {
 
     const worker = this.activeWorkers.get(id);
     if (worker) {
+      const tail = worker.streamAdapter.flush();
+      if (tail) {
+        this.emit('ui', {
+          type: 'pty:data',
+          chatId: this.chatId,
+          id,
+          data: tail,
+        } satisfies ChatSessionEvent);
+      }
       this.activeWorkers.delete(id);
       this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
       this.nodePositions.delete(id);
@@ -324,7 +346,7 @@ export class ChatSession extends EventEmitter {
       } satisfies ChatSessionEvent);
       worker.resolve({
         ok: true,
-        output: stripAnsi(worker.output),
+        output: worker.streamAdapter.getFinalOutput(worker.output),
         exitCode,
       });
       return;
