@@ -18,6 +18,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
 
     const ptyManager = new PtyManager(context.extensionPath);
+    const spawnedIds = new Set<string>();
 
     ptyManager.on('data', (id: string, data: string) => {
       panel.webview.postMessage({ type: 'pty:data', id, data });
@@ -27,27 +28,44 @@ export function activate(context: vscode.ExtensionContext): void {
       panel.webview.postMessage({ type: 'pty:exit', id, exitCode });
     });
 
-    ptyManager.on('error', (err: Error) => {
-      panel.webview.postMessage({ type: 'pty:error', message: err.message });
-    });
+    const cwd =
+      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
+    const shell = process.env.SHELL || '/bin/zsh';
 
-    let spawned = false;
+    let initialized = false;
     panel.webview.onDidReceiveMessage(async (msg) => {
       if (!msg || typeof msg !== 'object') return;
       switch (msg.type) {
         case 'webview:ready': {
-          if (spawned) return;
-          spawned = true;
-          const shell = process.env.SHELL || '/bin/zsh';
-          const cwd =
-            vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
+          if (initialized) return;
+          initialized = true;
+          panel.webview.postMessage({
+            type: 'node:add',
+            node: { id: 'shell-1', title: 'Shell 1', role: 'orchestrator', x: 60, y: 80 },
+          });
+          panel.webview.postMessage({
+            type: 'node:add',
+            node: {
+              id: 'shell-2',
+              title: 'Shell 2',
+              role: 'worker',
+              x: 700,
+              y: 80,
+              parentId: 'shell-1',
+            },
+          });
+          break;
+        }
+        case 'pty:nodeReady': {
+          if (spawnedIds.has(msg.id)) return;
+          spawnedIds.add(msg.id);
           await ptyManager.spawn({
-            id: 'main',
+            id: msg.id,
             file: shell,
             args: ['-l'],
             cwd,
-            cols: msg.cols || 80,
-            rows: msg.rows || 24,
+            cols: msg.cols || 76,
+            rows: msg.rows || 18,
           });
           break;
         }
@@ -82,19 +100,9 @@ function getPanelHtml(webview: vscode.Webview, webviewRoot: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Agent Pool</title>
   <link rel="stylesheet" href="${styleUri}" />
-  <style>
-    html, body, #terminal {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: #1e1e1e;
-    }
-  </style>
 </head>
 <body>
-  <div id="terminal"></div>
+  <div id="root"></div>
   <script src="${scriptUri}"></script>
 </body>
 </html>`;

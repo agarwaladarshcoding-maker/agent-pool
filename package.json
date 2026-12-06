@@ -23,11 +23,13 @@
     ]
   },
   "scripts": {
-    "compile": "tsc -p ./ && esbuild src/webview/index.ts --bundle --platform=browser --format=iife --outfile=out/webview/webview.js --sourcemap",
+    "compile": "tsc -p ./ && esbuild src/webview/index.tsx --bundle --platform=browser --format=iife --outfile=out/webview/webview.js --sourcemap",
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@types/vscode": "^1.90.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.8.3"
@@ -35,6 +37,9 @@
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "node-pty": "^1.1.0"
+    "@xyflow/react": "^13.0.3",
+    "node-pty": "^1.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }
