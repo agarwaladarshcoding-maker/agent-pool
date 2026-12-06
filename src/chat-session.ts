@@ -90,7 +90,7 @@ export class ChatSession extends EventEmitter {
     const orch = this.agentRegistry[this.orchestratorId];
     if (!orch) return;
 
-    const pos = { x: 80, y: 80 };
+    const pos = { x: 40, y: 40 };
     this.nodePositions.set(this.orchestratorNodeId, pos);
     this.emit('ui', {
       type: 'node:add',
@@ -185,11 +185,11 @@ export class ChatSession extends EventEmitter {
     }
 
     const workerId = `worker-${++this.workerCounter}`;
-    const parentPos = this.nodePositions.get(req.parentId) ?? { x: 80, y: 80 };
+    const parentPos = this.nodePositions.get(req.parentId) ?? { x: 40, y: 40 };
     const slot = this.activeWorkerSlots++;
     const workerPos = {
-      x: parentPos.x + 640,
-      y: parentPos.y + slot * 380,
+      x: parentPos.x + 620,
+      y: parentPos.y + slot * 370,
     };
     this.nodePositions.set(workerId, workerPos);
 

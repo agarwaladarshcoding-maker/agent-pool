@@ -39,8 +39,7 @@ export function CanvasApp({
         deleteKeyCode={null}
         selectionKeyCode={null}
         multiSelectionKeyCode={null}
-        fitView
-        fitViewOptions={{ padding: 0.25 }}
+        defaultViewport={{ x: 20, y: 20, zoom: 0.85 }}
         minZoom={0.25}
         maxZoom={2}
       >
