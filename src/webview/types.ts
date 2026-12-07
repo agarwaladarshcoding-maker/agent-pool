@@ -50,3 +50,15 @@ export interface SettingsState {
   settings: AgentPoolSettings;
   defaults: AgentPoolSettings;
 }
+
+/** Mirrors ProviderAuthState in src/provider-auth.ts. */
+export interface ProviderAuthState {
+  id: AgentStatus['id'];
+  displayName: string;
+  status: 'checking' | 'signedIn' | 'signedOut' | 'unknown' | 'notInstalled' | 'error';
+  detail?: string;
+  email?: string;
+  signInMethods: { id: string; label: string }[];
+  canSignOut: boolean;
+  busy: boolean;
+}

@@ -1547,6 +1547,62 @@ body,
   color: var(--ag-green);
 }
 
+.ap-set-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ap-set-intro {
+  max-width: 680px;
+  margin: 0 auto 22px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ag-text-muted);
+}
+
+.ap-set-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--ag-bg-hover);
+  color: var(--ag-text-muted);
+}
+
+.ap-set-pill-signedIn {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--ag-green);
+}
+
+.ap-set-pill-signedOut,
+.ap-set-pill-error {
+  background: rgba(239, 68, 68, 0.13);
+  color: #f87171;
+}
+
+.ap-set-redacted {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ag-text);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted var(--ag-text-dim);
+  text-underline-offset: 3px;
+}
+
+@keyframes ap-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ap-spin {
+  animation: ap-spin 0.9s linear infinite;
+}
+
 /* Sidebar footer: Settings */
 .ap-sidebar-settings-row {
   flex-shrink: 0;

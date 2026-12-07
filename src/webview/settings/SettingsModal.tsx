@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Archive, KeyRound, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { vscodeApi } from '../terminalBus';
 import type { AgentStatus } from '../NewChatForm';
-import type { ChatRecord, SettingsState } from '../types';
+import type { ChatRecord, ProviderAuthState, SettingsState } from '../types';
 import { Button } from './primitives';
 import { ArchivedPage, GeneralPage, ProvidersPage } from './pages';
 
@@ -23,13 +23,14 @@ const LABELS: Record<SettingsPageId, string> = {
 interface SettingsModalProps {
   state: SettingsState | null;
   agents: AgentStatus[] | null;
+  providers: ProviderAuthState[] | null;
   chats: ChatRecord[];
   workspaceName: string;
   onClose: () => void;
 }
 
 /** Settings shell: grouped nav, breadcrumb, Restore defaults (layout after T3 Code, MIT). */
-export function SettingsModal({ state, agents, chats, workspaceName, onClose }: SettingsModalProps) {
+export function SettingsModal({ state, agents, providers, chats, workspaceName, onClose }: SettingsModalProps) {
   const [page, setPage] = useState<SettingsPageId>('general');
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -98,7 +99,7 @@ export function SettingsModal({ state, agents, chats, workspaceName, onClose }: 
             {page === 'general' ? (
               <GeneralPage state={state} agents={agents} />
             ) : page === 'providers' ? (
-              <ProvidersPage agents={agents} />
+              <ProvidersPage agents={agents} providers={providers} />
             ) : (
               <ArchivedPage chats={chats} workspaceName={workspaceName} />
             )}

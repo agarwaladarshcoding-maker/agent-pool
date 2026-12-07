@@ -6,6 +6,7 @@ import { ChatSession, type ChatSessionEvent } from './chat-session';
 import { PtyManager } from './pty-manager';
 import { SessionStore, type PersistedSession } from './session-store';
 import { removeLegacyAccounts } from './legacy-cleanup';
+import { ProviderAuthService } from './provider-auth';
 import { DEFAULT_SETTINGS, SettingsStore } from './settings';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -73,6 +74,18 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     };
 
+    const providerAuth = new ProviderAuthService((providers) =>
+      panel.webview.postMessage({ type: 'providers:state', providers })
+    );
+    const isAgentId = (v: unknown): v is AgentId =>
+      typeof v === 'string' && Object.prototype.hasOwnProperty.call(AGENTS, v);
+
+    // A CLI's login can finish while its terminal stays open; re-check when the user comes back.
+    panel.onDidChangeViewState(({ webviewPanel }) => {
+      if (!webviewPanel.active) return;
+      for (const p of providerAuth.list()) if (p.busy) void providerAuth.probe(p.id);
+    });
+
     const postSettings = (settings = settingsStore.get()) =>
       panel.webview.postMessage({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
 
@@ -96,6 +109,8 @@ export function activate(context: vscode.ExtensionContext): void {
       switch (msg.type) {
         case 'webview:ready': {
           postSettings();
+          panel.webview.postMessage({ type: 'providers:state', providers: providerAuth.list() });
+          void providerAuth.probeAll();
           const saved = sessionStore.listForWorkspace(cwd);
           panel.webview.postMessage({
             type: 'sessions:hydrated',
@@ -110,6 +125,16 @@ export function activate(context: vscode.ExtensionContext): void {
           });
           break;
         }
+        case 'provider:recheck':
+          if (isAgentId(msg.id)) void providerAuth.probe(msg.id);
+          else void providerAuth.probeAll();
+          break;
+        case 'provider:signIn':
+          if (isAgentId(msg.id)) providerAuth.signIn(msg.id, msg.method);
+          break;
+        case 'provider:signOut':
+          if (isAgentId(msg.id)) await providerAuth.signOut(msg.id);
+          break;
         case 'settings:get':
           postSettings();
           break;
@@ -254,6 +279,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       sessions.clear();
       ptyManager.dispose();
+      providerAuth.dispose();
     });
 
     panel.webview.html = getPanelHtml(panel.webview, webviewRoot);

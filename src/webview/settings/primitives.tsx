@@ -1,10 +1,15 @@
 import React, { type ReactNode } from 'react';
 
 /** A rounded card of rows, divided by hairlines (after T3 Code's SettingsGroup, MIT). */
-export function SettingsGroup({ title, children }: { title?: string; children: ReactNode }) {
+export function SettingsGroup({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <section className="ap-set-section">
-      {title ? <h3 className="ap-set-section-title">{title}</h3> : null}
+      {title ? (
+        <div className="ap-set-section-head">
+          <h3 className="ap-set-section-title">{title}</h3>
+          {aside}
+        </div>
+      ) : null}
       <div className="ap-set-group">{children}</div>
     </section>
   );

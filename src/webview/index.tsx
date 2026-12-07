@@ -9,7 +9,7 @@ import { NewChatForm, type AgentStatus } from './NewChatForm';
 import { SettingsModal } from './settings/SettingsModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
-import { deriveSessionTitle, type ChatRecord, type ViewMode, type SettingsState } from './types';
+import { deriveSessionTitle, type ChatRecord, type ViewMode, type SettingsState, type ProviderAuthState } from './types';
 import './styles.css';
 
 interface HydratedSessionPayload {
@@ -36,6 +36,7 @@ type WebviewInbound =
   | { type: 'session:cliId'; chatId: string; cliSessionId: string }
   | { type: 'chat:deleted'; chatId: string }
   | ({ type: 'settings:state' } & SettingsState)
+  | { type: 'providers:state'; providers: ProviderAuthState[] }
   | { type: 'chat:archived'; chatId: string; archivedAt?: number }
   | {
       type: 'node:add';
@@ -64,6 +65,7 @@ function App(): React.ReactElement {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
+  const [providers, setProviders] = useState<ProviderAuthState[] | null>(null);
   const chatCounterRef = useRef(0);
 
   const removeChatLocally = useCallback((chatId: string) => {
@@ -123,6 +125,8 @@ function App(): React.ReactElement {
               : chat
           )
         );
+      } else if (msg.type === 'providers:state') {
+        setProviders(msg.providers);
       } else if (msg.type === 'settings:state') {
         setSettingsState({ settings: msg.settings, defaults: msg.defaults });
       } else if (msg.type === 'chat:deleted') {
@@ -392,6 +396,7 @@ function App(): React.ReactElement {
           <SettingsModal
             state={settingsState}
             agents={agents}
+            providers={providers}
             chats={chats}
             workspaceName={workspaceName}
             onClose={closeSettings}
