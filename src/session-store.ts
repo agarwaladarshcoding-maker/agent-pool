@@ -12,6 +12,8 @@ export interface PersistedSession {
   orchestratorId: AgentId;
   allowedWorkers: AgentId[];
   cliSessionId?: string;
+  /** Set when archived; archived sessions are hidden from the sidebar and not running. */
+  archivedAt?: number;
 }
 
 const STORAGE_KEY = 'agentPool.sessions.v1';

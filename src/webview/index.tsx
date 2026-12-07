@@ -22,6 +22,7 @@ interface HydratedSessionPayload {
   orchestratorId: AgentStatus['id'];
   allowedWorkers: AgentStatus['id'][];
   cliSessionId?: string;
+  archivedAt?: number;
 }
 
 type WebviewInbound =
@@ -34,6 +35,8 @@ type WebviewInbound =
   | { type: 'ui:openNewChat' }
   | { type: 'session:cliId'; chatId: string; cliSessionId: string }
   | { type: 'accounts:list'; accounts: Account[] }
+  | { type: 'chat:deleted'; chatId: string }
+  | { type: 'chat:archived'; chatId: string; archivedAt?: number }
   | {
       type: 'node:add';
       chatId: string;
@@ -62,6 +65,15 @@ function App(): React.ReactElement {
   const [showSettings, setShowSettings] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const chatCounterRef = useRef(0);
+
+  const removeChatLocally = useCallback((chatId: string) => {
+    setChats((prev) => {
+      const target = prev.find((c) => c.id === chatId);
+      for (const a of target?.mapAgents ?? []) clearTerminalBuffer(a.id);
+      return prev.filter((c) => c.id !== chatId);
+    });
+    setActiveChatId((current) => (current === chatId ? null : current));
+  }, []);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<WebviewInbound>) => {
@@ -93,6 +105,7 @@ function App(): React.ReactElement {
               activeView: 'cli',
               isLive: false,
               cliSessionId: s.cliSessionId,
+              archivedAt: s.archivedAt,
               mapAgents: [],
               completedWorkers: 0,
             }));
@@ -110,6 +123,20 @@ function App(): React.ReactElement {
               : chat
           )
         );
+      } else if (msg.type === 'chat:deleted') {
+        removeChatLocally(msg.chatId);
+      } else if (msg.type === 'chat:archived') {
+        setChats((prev) =>
+          prev.map((c) => {
+            if (c.id !== msg.chatId) return c;
+            if (!msg.archivedAt) return { ...c, archivedAt: undefined };
+            for (const a of c.mapAgents) clearTerminalBuffer(a.id);
+            return { ...c, archivedAt: msg.archivedAt, isLive: false, mapAgents: [], completedWorkers: 0 };
+          })
+        );
+        if (msg.archivedAt) {
+          setActiveChatId((current) => (current === msg.chatId ? null : current));
+        }
       } else if (msg.type === 'accounts:list') {
         setAccounts(msg.accounts);
       } else if (msg.type === 'node:add') {
@@ -257,22 +284,14 @@ function App(): React.ReactElement {
     vscodeApi.postMessage({ type: 'chat:pin', chatId, pinned: nextPinned });
   };
 
-  const handleCloseChat = (chatId: string) => {
-    vscodeApi.postMessage({ type: 'chat:close', chatId });
-    setChats((prev) => {
-      const target = prev.find((c) => c.id === chatId);
-      if (target) {
-        for (const a of target.mapAgents) {
-          clearTerminalBuffer(a.id);
-        }
-      }
-      const remaining = prev.filter((c) => c.id !== chatId);
-      if (activeChatId === chatId) {
-        const nextActive = remaining[remaining.length - 1]?.id ?? null;
-        setActiveChatId(nextActive);
-      }
-      return remaining;
-    });
+  // Delete/archive wait for the host to confirm before the UI changes, so a failed write
+  // never leaves the sidebar out of sync with what is saved.
+  const handleDeleteChat = (chatId: string) => {
+    vscodeApi.postMessage({ type: 'chat:delete', chatId });
+  };
+
+  const handleArchiveChat = (chatId: string) => {
+    vscodeApi.postMessage({ type: 'chat:archive', chatId, archived: true });
   };
 
   const setChatViewMode = (chatId: string, view: ViewMode) => {
@@ -294,8 +313,8 @@ function App(): React.ReactElement {
             onSelectChat={handleSelectChat}
             onNewSession={openNewSessionPopup}
             onRenameChat={handleRenameChat}
-            onTogglePinChat={handleTogglePinChat}
-            onCloseChat={handleCloseChat}
+            onArchiveChat={handleArchiveChat}
+            onDeleteChat={handleDeleteChat}
             onOpenSettings={() => setShowSettings(true)}
           />
         ) : null}

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Folder, Pencil, Pin, Plus, Search, Settings, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, Folder, MoreHorizontal, Pencil, Pin, Plus, Search, Settings, Trash2 } from 'lucide-react';
 import type { ChatRecord } from './types';
 
 interface ChatsSidebarProps {
@@ -9,8 +9,8 @@ interface ChatsSidebarProps {
   onSelectChat: (chatId: string) => void;
   onNewSession: () => void;
   onRenameChat: (chatId: string, title: string) => void;
-  onTogglePinChat: (chatId: string) => void;
-  onCloseChat: (chatId: string) => void;
+  onArchiveChat: (chatId: string) => void;
+  onDeleteChat: (chatId: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -30,8 +30,8 @@ export function ChatsSidebar({
   onSelectChat,
   onNewSession,
   onRenameChat,
-  onTogglePinChat,
-  onCloseChat,
+  onArchiveChat,
+  onDeleteChat,
   onOpenSettings,
 }: ChatsSidebarProps): React.ReactElement {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -39,6 +39,8 @@ export function ChatsSidebar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [now, setNow] = useState(() => Date.now());
+  const [menu, setMenu] = useState<{ chatId: string; top: number; left: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000);
@@ -49,6 +51,7 @@ export function ChatsSidebar({
     const q = query.trim().toLowerCase();
     const filtered = chats.filter(
       (c) =>
+        !c.archivedAt &&
         c.workspaceName === workspaceName &&
         (!q ||
           c.title.toLowerCase().includes(q) ||
@@ -75,15 +78,6 @@ export function ChatsSidebar({
         <button type="button" className="ap-new-session-row" onClick={onNewSession}>
           <Plus size={14} />
           <span>New Session</span>
-        </button>
-        <button
-          type="button"
-          className="ap-sidebar-settings-btn"
-          onClick={onOpenSettings}
-          aria-label="Open settings"
-          title="Settings"
-        >
-          <Settings size={14} />
         </button>
       </div>
 
@@ -198,33 +192,21 @@ export function ChatsSidebar({
                 <div className="ap-chat-actions" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
-                    className={`ap-chat-action-btn ${chat.pinned ? 'ap-chat-action-pinned' : ''}`}
-                    aria-label={chat.pinned ? 'Unpin session' : 'Pin session'}
-                    title={chat.pinned ? 'Unpin' : 'Pin'}
-                    onClick={() => onTogglePinChat(chat.id)}
-                  >
-                    <Pin size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ap-chat-action-btn"
-                    aria-label="Rename session"
-                    title="Rename"
-                    onClick={() => {
-                      setEditingId(chat.id);
-                      setDraftTitle(chat.title);
+                    className={`ap-chat-action-btn ${menu?.chatId === chat.id ? 'ap-chat-action-open' : ''}`}
+                    aria-label={`Actions for ${chat.title}`}
+                    aria-haspopup="menu"
+                    aria-expanded={menu?.chatId === chat.id}
+                    title="More actions"
+                    onClick={(e) => {
+                      if (menu?.chatId === chat.id) {
+                        setMenu(null);
+                        return;
+                      }
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setMenu({ chatId: chat.id, top: r.bottom + 4, left: r.left });
                     }}
                   >
-                    <Pencil size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ap-chat-action-btn ap-chat-action-close"
-                    aria-label={`Close ${chat.title}`}
-                    title="Delete session"
-                    onClick={() => onCloseChat(chat.id)}
-                  >
-                    <X size={12} />
+                    <MoreHorizontal size={14} />
                   </button>
                 </div>
               </div>
@@ -232,6 +214,116 @@ export function ChatsSidebar({
           })
         )}
       </div>
+
+      <button type="button" className="ap-sidebar-settings-row" onClick={onOpenSettings}>
+        <Settings size={14} />
+        <span>Settings</span>
+      </button>
+
+      {menu ? (
+        <SessionMenu
+          top={menu.top}
+          left={menu.left}
+          onClose={closeMenu}
+          onRename={() => {
+            const chat = chats.find((c) => c.id === menu.chatId);
+            setEditingId(menu.chatId);
+            setDraftTitle(chat?.title ?? '');
+          }}
+          onArchive={() => onArchiveChat(menu.chatId)}
+          onDelete={() => onDeleteChat(menu.chatId)}
+        />
+      ) : null}
     </aside>
+  );
+}
+
+const MENU_WIDTH = 168;
+
+/** Session actions menu. Fixed-positioned so the sidebar's overflow never clips it. */
+function SessionMenu({
+  top,
+  left,
+  onClose,
+  onRename,
+  onArchive,
+  onDelete,
+}: {
+  top: number;
+  left: number;
+  onClose: () => void;
+  onRename: () => void;
+  onArchive: () => void;
+  onDelete: () => void;
+}): React.ReactElement {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const onPointerDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onClose);
+    window.addEventListener('blur', onClose);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onClose);
+      window.removeEventListener('blur', onClose);
+    };
+  }, [onClose]);
+
+  const onMenuKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'ArrowDown' ? i + 1 : i - 1;
+    items[(next + items.length) % items.length]?.focus();
+  };
+
+  const run = (action: () => void) => () => {
+    onClose();
+    action();
+  };
+
+  const maxLeft = window.innerWidth - MENU_WIDTH - 8;
+  const maxTop = window.innerHeight - 120;
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      className="ap-session-menu"
+      style={{ top: Math.min(top, maxTop), left: Math.min(left, maxLeft), width: MENU_WIDTH }}
+      onKeyDown={onMenuKeyDown}
+    >
+      <button type="button" role="menuitem" className="ap-session-menu-item" onClick={run(onRename)}>
+        <Pencil size={13} />
+        <span>Rename</span>
+      </button>
+      <button type="button" role="menuitem" className="ap-session-menu-item" onClick={run(onArchive)}>
+        <Archive size={13} />
+        <span>Archive</span>
+      </button>
+      <div className="ap-session-menu-sep" role="separator" />
+      <button
+        type="button"
+        role="menuitem"
+        className="ap-session-menu-item ap-session-menu-danger"
+        onClick={run(onDelete)}
+      >
+        <Trash2 size={13} />
+        <span>Delete</span>
+      </button>
+    </div>
   );
 }

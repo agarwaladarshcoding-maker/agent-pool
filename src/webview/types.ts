@@ -27,6 +27,7 @@ export interface ChatRecord {
   activeView: ViewMode;
   isLive: boolean;
   cliSessionId?: string;
+  archivedAt?: number;
   mapAgents: MapAgentRecord[];
   completedWorkers: number;
 }

@@ -309,14 +309,6 @@ body,
   color: var(--ag-text);
 }
 
-.ap-chat-action-pinned {
-  color: var(--ag-accent-hover);
-}
-
-.ap-chat-action-close:hover {
-  color: var(--ag-danger);
-}
-
 /* Rounded Inner Pane Shell (Antigravity Workspace Frame) */
 .ap-pane-shell {
   flex: 1;
@@ -1498,25 +1490,83 @@ body,
   color: var(--ag-text-muted);
 }
 
-/* Settings button in sidebar */
-.ap-sidebar-settings-btn {
-  width: 30px;
-  height: 30px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ag-text-muted);
+/* Sidebar footer: Settings */
+.ap-sidebar-settings-row {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: none;
+  border-top: 1px solid var(--ag-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ag-text-muted);
+  font: 500 13px var(--ag-font-sans);
+  text-align: left;
   cursor: pointer;
-  margin-left: 6px;
-  flex-shrink: 0;
 }
 
-.ap-sidebar-settings-btn:hover {
+.ap-sidebar-settings-row:hover {
+  color: var(--ag-text);
+  background: var(--ag-bg-hover);
+  border-radius: 6px;
+}
+
+/* Session actions menu */
+.ap-chat-action-open {
   background: var(--ag-bg-hover);
   color: var(--ag-text);
+}
+
+.ap-chat-item:has(.ap-chat-action-open) .ap-chat-actions {
+  opacity: 1;
+}
+
+.ap-session-menu {
+  position: fixed;
+  z-index: 100;
+  padding: 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--ag-border-strong);
+  border-radius: 8px;
+  background: var(--ag-bg-elevated);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.ap-session-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ag-text);
+  font: 12.5px var(--ag-font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ap-session-menu-item:hover,
+.ap-session-menu-item:focus-visible {
+  outline: none;
+  background: var(--ag-bg-hover);
+}
+
+.ap-session-menu-danger {
+  color: var(--ag-danger);
+}
+
+.ap-session-menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--ag-border);
 }
 
 /* Error boundary */

@@ -61,6 +61,18 @@ export function activate(context: vscode.ExtensionContext): void {
       });
     };
 
+    /** Stops a live session. Never throws, so callers can always go on to update the store. */
+    const stopSession = (chatId: string) => {
+      const session = sessions.get(chatId);
+      if (!session) return;
+      sessions.delete(chatId);
+      try {
+        session.dispose();
+      } catch (err) {
+        console.error(`[Agent Pool] failed to stop session ${chatId}`, err);
+      }
+    };
+
     const postAccounts = () =>
       panel.webview.postMessage({ type: 'accounts:list', accounts: accountStore.list() });
 
@@ -179,16 +191,21 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           break;
         }
-        case 'chat:close': {
-          const chatId = msg.chatId as string;
-          const session = sessions.get(chatId);
-          if (session) {
-            sessions.delete(chatId);
-            session.dispose();
-          }
-          if (chatId) {
-            await sessionStore.remove(chatId);
-          }
+        case 'chat:delete': {
+          const chatId = msg.chatId;
+          if (typeof chatId !== 'string' || !chatId) break;
+          stopSession(chatId);
+          await sessionStore.remove(chatId);
+          panel.webview.postMessage({ type: 'chat:deleted', chatId });
+          break;
+        }
+        case 'chat:archive': {
+          const chatId = msg.chatId;
+          if (typeof chatId !== 'string' || typeof msg.archived !== 'boolean') break;
+          if (msg.archived) stopSession(chatId);
+          const archivedAt = msg.archived ? Date.now() : undefined;
+          await sessionStore.update(chatId, { archivedAt });
+          panel.webview.postMessage({ type: 'chat:archived', chatId, archivedAt });
           break;
         }
         case 'pty:nodeReady':
