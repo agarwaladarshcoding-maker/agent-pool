@@ -3,18 +3,6 @@ import type { AgentStatus } from './NewChatForm';
 
 export type ViewMode = 'cli' | 'map' | 'settings';
 
-export type AccountProvider = 'anthropic' | 'openai' | 'google' | 'cline' | 'opencode' | 'custom';
-
-/** Account metadata from the extension host. Credentials never reach the webview. */
-export interface Account {
-  id: string;
-  name: string;
-  provider: AccountProvider;
-  loggedIn: boolean;
-  lastLogin?: number;
-  createdAt: number;
-}
-
 export interface ChatRecord {
   id: string;
   title: string;

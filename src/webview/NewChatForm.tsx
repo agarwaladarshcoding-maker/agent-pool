@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, X } from 'lucide-react';
 
 export interface AgentStatus {
-  id: 'claude' | 'agy' | 'opencode';
+  id: 'claude' | 'agy' | 'opencode' | 'cline' | 'muse';
   displayName: string;
   installed: boolean;
   version: string | null;

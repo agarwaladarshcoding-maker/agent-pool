@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { StreamFormat } from './stream-formatter';
 
-export type AgentId = 'claude' | 'agy' | 'opencode';
+export type AgentId = 'claude' | 'agy' | 'opencode' | 'cline' | 'muse';
 
 export interface InteractiveLaunchOptions {
   bootstrapPrompt?: string;
@@ -86,12 +86,42 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     oneShotFormat: 'tty',
     oneShotArgs: (task: string) => ['run', '--thinking', task],
   },
+  cline: {
+    id: 'cline',
+    displayName: 'Cline',
+    binary: 'cline',
+    versionArgs: ['--version'],
+    // `-s` replaces Cline's whole system prompt, so the bootstrap is typed in instead.
+    supportsSystemPromptFlag: false,
+    supportsExplicitSessionId: false,
+    interactiveArgs: (opts?: InteractiveLaunchOptions) =>
+      opts?.resumeSessionId ? ['--tui', '--id', opts.resumeSessionId] : ['--tui'],
+    oneShotFormat: 'tty',
+    // Workers run in plan mode: read-only, so auto-approval cannot edit files or run commands.
+    // Without auto-approval, Cline refuses every tool when there is no interactive terminal;
+    // its default (a bare prompt) is full "yolo" auto-approval, which we never use.
+    oneShotArgs: (task: string) => ['--plan', '--auto-approve', 'true', task],
+  },
+  muse: {
+    id: 'muse',
+    displayName: 'Muse Code',
+    binary: 'muse',
+    versionArgs: ['--version'],
+    supportsSystemPromptFlag: false,
+    supportsExplicitSessionId: false,
+    interactiveArgs: (opts?: InteractiveLaunchOptions) =>
+      opts?.resumeSessionId ? ['resume', opts.resumeSessionId] : [],
+    oneShotFormat: 'tty',
+    oneShotArgs: (task: string) => ['exec', task],
+  },
 };
 
 export const AGENT_LIST: AgentDefinition[] = [
   AGENTS.claude,
   AGENTS.agy,
   AGENTS.opencode,
+  AGENTS.cline,
+  AGENTS.muse,
 ];
 
 function getDefaultSearchDirs(): string[] {
@@ -197,5 +227,42 @@ export async function listRecentCliSessionIds(agentId: AgentId, cwd: string): Pr
     });
   }
 
+  if (agentId === 'cline') {
+    const bin = resolveAgentBinary('cline');
+    return new Promise((resolve) => {
+      cp.execFile(
+        bin,
+        ['history', '--json', '--limit', '10'],
+        { timeout: 3000, cwd, env, maxBuffer: 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) return resolve([]);
+          try {
+            const parsed = JSON.parse(stdout) as Array<{
+              sessionId?: string;
+              cwd?: string;
+              interactive?: boolean;
+              isSubagent?: boolean;
+            }>;
+            if (!Array.isArray(parsed)) return resolve([]);
+            resolve(
+              parsed
+                .filter(
+                  (s) =>
+                    typeof s.sessionId === 'string' &&
+                    s.interactive === true &&
+                    !s.isSubagent &&
+                    (!s.cwd || s.cwd === cwd)
+                )
+                .map((s) => s.sessionId as string)
+            );
+          } catch {
+            resolve([]);
+          }
+        }
+      );
+    });
+  }
+
+  // Muse only lists running sessions, not finished ones, so a Muse chat resumes as a new session.
   return [];
 }

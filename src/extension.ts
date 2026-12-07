@@ -5,17 +5,15 @@ import { AGENTS, type AgentId, checkInstalledAgents } from './agents';
 import { ChatSession, type ChatSessionEvent } from './chat-session';
 import { PtyManager } from './pty-manager';
 import { SessionStore, type PersistedSession } from './session-store';
-import { AccountStore, type AccountProvider } from './auth';
+import { removeLegacyAccounts } from './legacy-cleanup';
 import { DEFAULT_SETTINGS, SettingsStore } from './settings';
 
 export function activate(context: vscode.ExtensionContext): void {
   let currentPanel: vscode.WebviewPanel | null = null;
   const sessionStore = new SessionStore(context.workspaceState);
   const settingsStore = new SettingsStore(context.globalState);
-  // Accounts are per-user, not per-workspace; credentials go to the OS keychain via SecretStorage.
-  const accountStore = new AccountStore(context.globalState, context.secrets);
-  const accountsReady = accountStore.migrate().catch((err) => {
-    console.error('[Agent Pool] account migration failed', err);
+  removeLegacyAccounts(context).catch((err) => {
+    console.error('[Agent Pool] failed to remove legacy accounts', err);
   });
 
   const disposable = vscode.commands.registerCommand('agentPool.newChat', () => {
@@ -93,16 +91,11 @@ export function activate(context: vscode.ExtensionContext): void {
       return choice === verb;
     };
 
-    const postAccounts = () =>
-      panel.webview.postMessage({ type: 'accounts:list', accounts: accountStore.list() });
-
     panel.webview.onDidReceiveMessage(async (msg) => {
       if (!msg || typeof msg !== 'object') return;
       switch (msg.type) {
         case 'webview:ready': {
           postSettings();
-          await accountsReady;
-          postAccounts();
           const saved = sessionStore.listForWorkspace(cwd);
           panel.webview.postMessage({
             type: 'sessions:hydrated',
@@ -250,28 +243,6 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         case 'pty:resize':
           getSessionForNode(msg.id)?.resizeNode(msg.id, msg.cols, msg.rows);
-          break;
-        case 'account:add': {
-          const acct = await accountStore.add({
-            name: msg.name as string,
-            provider: msg.provider as AccountProvider,
-            credential: msg.credential as string,
-          });
-          if (!acct) vscode.window.showWarningMessage('Agent Pool: account needs a name, provider and credential.');
-          postAccounts();
-          break;
-        }
-        case 'account:login':
-          await accountStore.login(msg.id as string);
-          postAccounts();
-          break;
-        case 'account:logout':
-          await accountStore.logout(msg.id as string);
-          postAccounts();
-          break;
-        case 'account:remove':
-          await accountStore.remove(msg.id as string);
-          postAccounts();
           break;
       }
     });

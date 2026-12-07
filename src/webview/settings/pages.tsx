@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { ArchiveRestore, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
+import React from 'react';
+import { ArchiveRestore, RefreshCw, Trash2 } from 'lucide-react';
 import { vscodeApi } from '../terminalBus';
 import type { AgentStatus } from '../NewChatForm';
-import type { Account, AccountProvider, AgentPoolSettings, ChatRecord, SettingsState } from '../types';
+import type { AgentPoolSettings, ChatRecord, SettingsState } from '../types';
 import { Button, Select, SettingsGroup, SettingsRow, Switch } from './primitives';
 
 const update = (patch: Partial<AgentPoolSettings>) => vscodeApi.postMessage({ type: 'settings:update', patch });
@@ -114,121 +114,42 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
   );
 }
 
-/* ---------- Providers (accounts are replaced by CLI sign-in in phases 3–4) ---------- */
+/* ---------- Providers (sign-in status and actions arrive in phase 4) ---------- */
 
-const PROVIDER_LABELS: Record<AccountProvider, string> = {
-  anthropic: 'Anthropic',
-  openai: 'OpenAI',
-  google: 'Google',
-  cline: 'Cline',
-  opencode: 'OpenCode',
-  custom: 'Custom',
-};
-
-export function ProvidersPage({ agents, accounts }: { agents: AgentStatus[] | null; accounts: Account[] }) {
-  const [provider, setProvider] = useState<AccountProvider>('anthropic');
-  const [name, setName] = useState('');
-  const [credential, setCredential] = useState('');
-  const canAdd = Boolean(name.trim() && credential.trim());
-  const send = (type: string, id: string) => vscodeApi.postMessage({ type, id });
-
+export function ProvidersPage({ agents }: { agents: AgentStatus[] | null }) {
   return (
-    <>
-      <SettingsGroup title="Agent CLIs">
-        {!agents ? (
-          <div className="ap-set-empty">Checking installed agents…</div>
-        ) : (
-          agents.map((a) => (
-            <SettingsRow
-              key={a.id}
-              title={a.displayName}
-              description={
-                <>
-                  <code>{a.id}</code>
-                  {a.version ? ` · ${a.version}` : ''}
-                </>
-              }
-              control={
-                <span className={`ap-set-status ${a.installed ? 'ap-set-status-ok' : ''}`}>
-                  {a.installed ? 'Installed' : 'Not found on PATH'}
-                </span>
-              }
-            />
-          ))
-        )}
-        <SettingsRow
-          title="Re-check"
-          description="Look for installed agent CLIs again."
-          control={
-            <Button onClick={() => vscodeApi.postMessage({ type: 'agents:refresh' })}>
-              <RefreshCw size={13} /> Re-check
-            </Button>
-          }
-        />
-      </SettingsGroup>
-
-      <SettingsGroup title="Accounts">
-        <form
-          className="ap-set-add"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!canAdd) return;
-            vscodeApi.postMessage({ type: 'account:add', name: name.trim(), provider, credential: credential.trim() });
-            setName('');
-            setCredential('');
-          }}
-        >
-          <Select<AccountProvider>
-            value={provider}
-            onChange={setProvider}
-            options={Object.entries(PROVIDER_LABELS).map(([value, label]) => ({
-              value: value as AccountProvider,
-              label,
-            }))}
-          />
-          <input className="ap-set-input" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
-          <input
-            className="ap-set-input ap-set-grow"
-            placeholder="API key / token"
-            type="password"
-            autoComplete="off"
-            value={credential}
-            onChange={(e) => setCredential(e.target.value)}
-          />
-          <button type="submit" className="ap-set-btn ap-set-btn-primary" disabled={!canAdd}>
-            Add
-          </button>
-        </form>
-        {accounts.map((acc) => (
+    <SettingsGroup title="Agent CLIs">
+      {!agents ? (
+        <div className="ap-set-empty">Checking installed agents…</div>
+      ) : (
+        agents.map((a) => (
           <SettingsRow
-            key={acc.id}
-            title={
+            key={a.id}
+            title={a.displayName}
+            description={
               <>
-                {acc.name}
-                {acc.loggedIn ? <span className="ap-set-badge">Active</span> : null}
+                <code>{a.id}</code>
+                {a.version ? ` · ${a.version}` : ''}
               </>
             }
-            description={PROVIDER_LABELS[acc.provider] ?? acc.provider}
             control={
-              <>
-                {acc.loggedIn ? (
-                  <Button onClick={() => send('account:logout', acc.id)}>
-                    <LogOut size={13} /> Log out
-                  </Button>
-                ) : (
-                  <Button onClick={() => send('account:login', acc.id)}>
-                    <LogIn size={13} /> Log in
-                  </Button>
-                )}
-                <Button variant="danger" aria-label={`Remove ${acc.name}`} onClick={() => send('account:remove', acc.id)}>
-                  <Trash2 size={13} />
-                </Button>
-              </>
+              <span className={`ap-set-status ${a.installed ? 'ap-set-status-ok' : ''}`}>
+                {a.installed ? 'Installed' : 'Not found on PATH'}
+              </span>
             }
           />
-        ))}
-      </SettingsGroup>
-    </>
+        ))
+      )}
+      <SettingsRow
+        title="Re-check"
+        description="Look for installed agent CLIs again. Agent Pool never stores provider keys: each CLI keeps its own sign-in."
+        control={
+          <Button onClick={() => vscodeApi.postMessage({ type: 'agents:refresh' })}>
+            <RefreshCw size={13} /> Re-check
+          </Button>
+        }
+      />
+    </SettingsGroup>
   );
 }
 

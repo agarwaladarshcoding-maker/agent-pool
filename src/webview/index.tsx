@@ -9,7 +9,7 @@ import { NewChatForm, type AgentStatus } from './NewChatForm';
 import { SettingsModal } from './settings/SettingsModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
-import { deriveSessionTitle, type ChatRecord, type ViewMode, type Account, type SettingsState } from './types';
+import { deriveSessionTitle, type ChatRecord, type ViewMode, type SettingsState } from './types';
 import './styles.css';
 
 interface HydratedSessionPayload {
@@ -34,7 +34,6 @@ type WebviewInbound =
     }
   | { type: 'ui:openNewChat' }
   | { type: 'session:cliId'; chatId: string; cliSessionId: string }
-  | { type: 'accounts:list'; accounts: Account[] }
   | { type: 'chat:deleted'; chatId: string }
   | ({ type: 'settings:state' } & SettingsState)
   | { type: 'chat:archived'; chatId: string; archivedAt?: number }
@@ -64,7 +63,6 @@ function App(): React.ReactElement {
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
-  const [accounts, setAccounts] = useState<Account[]>([]);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const chatCounterRef = useRef(0);
 
@@ -141,8 +139,6 @@ function App(): React.ReactElement {
         if (msg.archivedAt) {
           setActiveChatId((current) => (current === msg.chatId ? null : current));
         }
-      } else if (msg.type === 'accounts:list') {
-        setAccounts(msg.accounts);
       } else if (msg.type === 'node:add') {
         const { id, title, role, parentId, startedAt, task } = msg.node;
         setChats((prev) =>
@@ -396,7 +392,6 @@ function App(): React.ReactElement {
           <SettingsModal
             state={settingsState}
             agents={agents}
-            accounts={accounts}
             chats={chats}
             workspaceName={workspaceName}
             onClose={closeSettings}
