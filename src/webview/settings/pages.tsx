@@ -2,8 +2,10 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Activity, ArchiveRestore, RotateCcw, Trash2 } from 'lucide-react';
 import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
-import { WORKER_SIZE_LIMITS, type AgentStatus } from '../../protocol';
+import { useNow } from '../useNow';
+import { WORKER_SIZE_LIMITS, type AgentStatus, KeepAwakeState, MAX_KEEP_AWAKE_MINUTES } from '../../protocol';
 import type { AgentPoolSettings, ChatRecord, ProviderAuthState, SettingsState } from '../types';
+import { formatClock } from '../types';
 import { Button, Select, SettingsGroup, SettingsRow, Switch } from './primitives';
 
 const update = (patch: Partial<AgentPoolSettings>) => vscodeApi.postMessage({ type: 'settings:update', patch });
@@ -166,7 +168,73 @@ function WorkerSizeControl({
 
 /* ---------- General ---------- */
 
-export function GeneralPage({ state, agents }: { state: SettingsState | null; agents: AgentStatus[] | null }) {
+function KeepAwakeControl({ keepAwake }: { keepAwake: KeepAwakeState | null }) {
+  const [custom, setCustom] = useState('30');
+  const supported = Boolean(keepAwake?.supported);
+  const endsAt = keepAwake?.endsAt ?? null;
+  const now = useNow(Boolean(endsAt));
+  const active = supported && endsAt != null && endsAt > now;
+  const remaining = active ? Math.max(0, endsAt - now) : 0;
+
+  const presets = [30, 60, 120, 240];
+  const start = (minutes: number) => {
+    if (!supported) return;
+    const m = Math.min(MAX_KEEP_AWAKE_MINUTES, Math.max(1, Math.round(minutes)));
+    vscodeApi.postMessage({ type: 'keepAwake:start', minutes: m });
+    setCustom(String(m));
+  };
+
+  return (
+    <SettingsGroup title="Keep awake">
+      <SettingsRow
+        title="Keep this Mac awake"
+        description="Stops the Mac from sleeping (uses macOS caffeinate, no password). Turns itself off when the time is up or VS Code closes."
+        control={
+          !supported ? (
+            <span className="ap-set-muted">Only available on macOS</span>
+          ) : (
+            <div className="ap-keepawake-controls">
+              <div className="ap-keepawake-presets">
+                {presets.map((m) => (
+                  <Button key={m} onClick={() => start(m)} disabled={active}>
+                    {m === 60 ? '1h' : m === 120 ? '2h' : m === 240 ? '4h' : `${m}m`}
+                  </Button>
+                ))}
+              </div>
+              <div className="ap-keepawake-custom">
+                <input
+                  type="number"
+                  min="1"
+                  max={String(MAX_KEEP_AWAKE_MINUTES)}
+                  value={custom}
+                  onChange={(e) => setCustom(e.target.value.replace(/\D/g, ''))}
+                  disabled={active}
+                />
+                <Button onClick={() => start(Number(custom) || 30)} disabled={active || !custom}>
+                  Start
+                </Button>
+              </div>
+              {active ? (
+                <div className="ap-keepawake-active">
+                  <span>Awake for another {formatClock(remaining)}</span>
+                  <Button variant="danger" onClick={() => vscodeApi.postMessage({ type: 'keepAwake:stop' })}>
+                    Stop
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          )
+        }
+      />
+    </SettingsGroup>
+  );
+}
+
+export function GeneralPage({
+  state,
+  agents,
+  keepAwake,
+}: { state: SettingsState | null; agents: AgentStatus[] | null; keepAwake: KeepAwakeState | null }) {
   if (!state) return <div className="ap-set-empty">Loading settings…</div>;
   const { settings } = state;
   const installed = (agents ?? []).filter((a) => a.installed);
@@ -325,6 +393,8 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
           }
         />
       </SettingsGroup>
+
+      <KeepAwakeControl keepAwake={keepAwake} />
     </>
   );
 }

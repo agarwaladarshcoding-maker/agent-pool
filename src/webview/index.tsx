@@ -6,7 +6,7 @@ import { ChatHeader } from './ChatHeader';
 import { ChatsSidebar } from './ChatsSidebar';
 import { MapView } from './MapView';
 import { NewChatForm } from './NewChatForm';
-import type { AgentStatus, HostToWebview } from '../protocol';
+import type { AgentStatus, HostToWebview, KeepAwakeState } from '../protocol';
 import { SettingsModal } from './settings/SettingsModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
@@ -23,6 +23,7 @@ function App(): React.ReactElement {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const [providers, setProviders] = useState<ProviderAuthState[] | null>(null);
+  const [keepAwake, setKeepAwake] = useState<KeepAwakeState | null>(null);
   const chatCounterRef = useRef(0);
 
   const removeChatLocally = useCallback((chatId: string) => {
@@ -90,6 +91,8 @@ function App(): React.ReactElement {
         setProviders(msg.providers);
       } else if (msg.type === 'settings:state') {
         setSettingsState({ settings: msg.settings, defaults: msg.defaults });
+      } else if (msg.type === 'keepAwake:state') {
+        setKeepAwake(msg.state);
       } else if (msg.type === 'chat:deleted') {
         removeChatLocally(msg.chatId);
       } else if (msg.type === 'chat:archived') {
@@ -189,6 +192,7 @@ function App(): React.ReactElement {
 
     window.addEventListener('message', onMessage);
     vscodeApi.postMessage({ type: 'webview:ready' });
+    vscodeApi.postMessage({ type: 'keepAwake:get' });
     return () => window.removeEventListener('message', onMessage);
   }, []);
 
@@ -311,6 +315,7 @@ function App(): React.ReactElement {
           <div className="ap-pane-card">
             <ChatHeader
               activeChat={activeChat}
+              keepAwake={keepAwake}
               sidebarOpen={sidebarOpen}
               onToggleSidebar={() => setSidebarOpen((v) => !v)}
               onChangeView={(view) => activeChat && setChatViewMode(activeChat.id, view)}
@@ -392,6 +397,7 @@ function App(): React.ReactElement {
         <ErrorBoundary label="Settings">
           <SettingsModal
             state={settingsState}
+            keepAwake={keepAwake}
             agents={agents}
             providers={providers}
             chats={chats}

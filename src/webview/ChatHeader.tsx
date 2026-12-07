@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { Code2, Network, PanelLeft, Pencil, Pin } from 'lucide-react';
+import { Coffee, Code2, Network, PanelLeft, Pencil, Pin } from 'lucide-react';
+import { vscodeApi } from './terminalBus';
 import { formatClock, sessionDisplayName, type ChatRecord, type ViewMode } from './types';
 import { MarqueeText } from './MarqueeText';
 import { useNow } from './useNow';
+import type { KeepAwakeState } from '../protocol';
 
 interface ChatHeaderProps {
   activeChat: ChatRecord | null;
+  keepAwake: KeepAwakeState | null;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onChangeView: (view: ViewMode) => void;
@@ -15,6 +18,7 @@ interface ChatHeaderProps {
 
 export function ChatHeader({
   activeChat,
+  keepAwake,
   sidebarOpen,
   onToggleSidebar,
   onChangeView,
@@ -29,7 +33,7 @@ export function ChatHeader({
     !activeChat?.isLive ||
     Boolean(orch && (typeof orch.exitCode === 'number' || orch.endedAt !== undefined));
   const orchRunning = Boolean(activeChat?.isLive && orch && orch.endedAt === undefined);
-  const now = useNow(orchRunning);
+  const now = useNow(orchRunning || Boolean(keepAwake?.endsAt));
   const clock = orch
     ? formatClock((orch.endedAt ?? now) - (orch.runningSince ?? orch.startedAt))
     : '';
@@ -141,6 +145,19 @@ export function ChatHeader({
         ) : (
           <span className="ap-brand-name">Agent Pool</span>
         )}
+
+        {keepAwake?.endsAt != null && keepAwake.endsAt > now ? (
+          <button
+            type="button"
+            className="ap-keepawake-pill"
+            aria-label="Keeping this Mac awake — click to stop"
+            title="Keeping this Mac awake — click to stop"
+            onClick={() => vscodeApi.postMessage({ type: 'keepAwake:stop' })}
+          >
+            <Coffee size={12} />
+            <span>{formatClock(keepAwake.endsAt - now)}</span>
+          </button>
+        ) : null}
       </div>
 
       {activeChat ? (

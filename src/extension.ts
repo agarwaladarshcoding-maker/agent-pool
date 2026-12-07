@@ -13,13 +13,22 @@ import { ProviderAuthService } from './providers/service';
 import { DEFAULT_SETTINGS, SettingsStore } from './settings';
 import { installAgyPlugin } from './pool/agy-plugin';
 import { installSkill } from './pool/skill';
+import { KeepAwake } from './keepawake';
 
 const watchers = new Set<SessionTitleWatcher>();
+const keepAwakes = new Set<KeepAwake>();
 
 export function activate(context: vscode.ExtensionContext): void {
   let currentPanel: vscode.WebviewPanel | null = null;
   const sessionStore = new SessionStore(context.workspaceState);
   const settingsStore = new SettingsStore(context.globalState);
+  const keepAwake = new KeepAwake();
+  keepAwakes.add(keepAwake);
+  context.subscriptions.push(keepAwake);
+  const unsubKeepAwake = keepAwake.onChange((state) => {
+    void currentPanel?.webview.postMessage({ type: 'keepAwake:state', state } satisfies HostToWebview);
+  });
+  context.subscriptions.push({ dispose: unsubKeepAwake });
   // The pool-dispatch skill goes into each CLI's skills folder once, not into every session.
   for (const r of installSkill()) {
     if (r.result !== 'current' && r.result !== 'skipped') console.log(`[Agent Pool] pool-dispatch skill ${r.result}: ${r.file}`);
@@ -170,6 +179,7 @@ export function activate(context: vscode.ExtensionContext): void {
       switch (msg.type) {
         case 'webview:ready': {
           postSettings();
+          post({ type: 'keepAwake:state', state: keepAwake.state() });
           post({ type: 'providers:state', providers: providerAuth.list() });
           void providerAuth.probeAll();
           const saved = sessionStore.listForWorkspace(cwd);
@@ -357,6 +367,15 @@ export function activate(context: vscode.ExtensionContext): void {
         case 'worker:cancel':
           getSessionForNode(msg.id)?.cancelWorker(msg.id, msg.reason);
           break;
+        case 'keepAwake:start':
+          keepAwake.start(msg.minutes);
+          break;
+        case 'keepAwake:stop':
+          keepAwake.stop();
+          break;
+        case 'keepAwake:get':
+          post({ type: 'keepAwake:state', state: keepAwake.state() });
+          break;
       }
     });
 
@@ -401,4 +420,6 @@ function getPanelHtml(webview: vscode.Webview, webviewRoot: string): string {
 
 export function deactivate(): void {
   for (const w of watchers) w.dispose();
+  for (const k of keepAwakes) k.dispose();
+  keepAwakes.clear();
 }

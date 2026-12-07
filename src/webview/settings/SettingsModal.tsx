@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Archive, KeyRound, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { vscodeApi } from '../terminalBus';
 import type { AgentStatus } from '../../protocol';
+import type { KeepAwakeState } from '../../protocol';
 import type { ChatRecord, ProviderAuthState, SettingsState } from '../types';
 import { Button } from './primitives';
 import { ArchivedPage, GeneralPage, ProvidersPage } from './pages';
@@ -22,6 +23,7 @@ const LABELS: Record<SettingsPageId, string> = {
 
 interface SettingsModalProps {
   state: SettingsState | null;
+  keepAwake: KeepAwakeState | null;
   agents: AgentStatus[] | null;
   providers: ProviderAuthState[] | null;
   chats: ChatRecord[];
@@ -30,7 +32,7 @@ interface SettingsModalProps {
 }
 
 /** Settings shell: grouped nav, breadcrumb, Restore defaults (layout after T3 Code, MIT). */
-export function SettingsModal({ state, agents, providers, chats, workspaceName, onClose }: SettingsModalProps) {
+export function SettingsModal({ state, keepAwake, agents, providers, chats, workspaceName, onClose }: SettingsModalProps) {
   const [page, setPage] = useState<SettingsPageId>('general');
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -97,7 +99,7 @@ export function SettingsModal({ state, agents, providers, chats, workspaceName, 
 
           <div className="ap-set-body">
             {page === 'general' ? (
-              <GeneralPage state={state} agents={agents} />
+              <GeneralPage state={state} agents={agents} keepAwake={keepAwake} />
             ) : page === 'providers' ? (
               <ProvidersPage agents={agents} providers={providers} />
             ) : (
