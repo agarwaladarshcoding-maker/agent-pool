@@ -1,4 +1,4 @@
-import { stripAnsi } from './strip-ansi';
+import { stripAnsi } from '../strip-ansi';
 
 export type StreamFormat = 'agy-stream' | 'claude-stream' | 'tty';
 

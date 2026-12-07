@@ -25,10 +25,11 @@
     ]
   },
   "scripts": {
-    "compile": "tsc -p ./ && tsc -p tsconfig.webview.json && esbuild src/webview/index.tsx --bundle --platform=browser --format=iife --outfile=out/webview/webview.js --sourcemap",
+    "compile": "npm run clean && tsc -p ./ && tsc -p tsconfig.webview.json && esbuild src/webview/index.tsx --bundle --platform=browser --format=iife --outfile=out/webview/webview.js --sourcemap",
     "watch": "tsc -watch -p ./",
     "typecheck": "tsc -p ./ --noEmit && tsc -p tsconfig.webview.json",
-    "test": "tsc -p ./ && node --test \"out/test/**/*.test.js\""
+    "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
+    "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\""
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

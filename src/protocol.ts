@@ -146,6 +146,32 @@ export interface ProviderAuthState {
   health: ProviderHealth;
   /** Models resting after a quota, rate limit or outage; re-tested on each scheduled check. */
   cooldowns: ModelCooldown[];
+  /** Tokens and cost per model, from the CLI's own records. */
+  tokenUsage?: TokenUsageReport;
+}
+
+export interface ModelTokenUsage {
+  model: string;
+  /** Model calls (or sessions, see TokenUsageReport.unit). */
+  count: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  /** US dollars, when the CLI records a cost. */
+  costUsd?: number;
+}
+
+export interface TokenUsageReport {
+  days: number;
+  /** What `count` counts: model calls, messages or sessions. */
+  unit: 'calls' | 'messages' | 'sessions';
+  /** Most used first. */
+  models: ModelTokenUsage[];
+  /** Total cost, when the CLI records costs. */
+  costUsd?: number;
+  /** How to read the cost: billed per use, included in a plan, or not recorded. */
+  costNote: string;
+  at: number;
 }
 
 export interface ModelCooldown {

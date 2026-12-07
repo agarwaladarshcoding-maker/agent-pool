@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { SessionStore, type PersistedSession } from '../session-store';
+import { SessionStore, type PersistedSession } from '../session/session-store';
 import { removeLegacyAccounts } from '../legacy-cleanup';
 import { memento } from './helpers';
 

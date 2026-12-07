@@ -3,18 +3,23 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AGENTS, checkInstalledAgents } from './agents';
-import { ChatSession, type ChatSessionEvent } from './chat-session';
+import { ChatSession, type ChatSessionEvent } from './session/chat-session';
 import { parseWebviewMessage, type HostToWebview } from './protocol';
-import { PtyManager } from './pty-manager';
-import { SessionStore, type PersistedSession } from './session-store';
+import { PtyManager } from './pty/pty-manager';
+import { SessionStore, type PersistedSession } from './session/session-store';
 import { removeLegacyAccounts } from './legacy-cleanup';
-import { ProviderAuthService } from './provider-auth';
+import { ProviderAuthService } from './providers/service';
 import { DEFAULT_SETTINGS, SettingsStore } from './settings';
+import { installSkill } from './pool/skill';
 
 export function activate(context: vscode.ExtensionContext): void {
   let currentPanel: vscode.WebviewPanel | null = null;
   const sessionStore = new SessionStore(context.workspaceState);
   const settingsStore = new SettingsStore(context.globalState);
+  // The pool-dispatch skill goes into each CLI's skills folder once, not into every session.
+  for (const r of installSkill()) {
+    if (r.result !== 'current' && r.result !== 'skipped') console.log(`[Agent Pool] pool-dispatch skill ${r.result}: ${r.file}`);
+  }
   removeLegacyAccounts(context).catch((err) => {
     console.error('[Agent Pool] failed to remove legacy accounts', err);
   });
@@ -56,7 +61,6 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const ptyManager = new PtyManager(context.extensionPath);
     const sessions = new Map<string, ChatSession>();
-    let chatCounter = 0;
     const cwd =
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
     const workspaceName =

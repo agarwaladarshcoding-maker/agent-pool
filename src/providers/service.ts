@@ -1,17 +1,16 @@
-import * as cp from 'child_process';
-import * as fs from 'fs';
 import * as os from 'os';
-import * as path from 'path';
 import * as vscode from 'vscode';
-import { AGENTS, AGENT_LIST, type AgentId, buildAugmentedPath, resolveAgentBinary } from './agents';
-import { detectLimit } from './model-roster';
-import { LIVE_CHECKS, PROBES, type LiveCheckResult, type RunFn } from './provider-info';
-import type { PtyManager } from './pty-manager';
-import type { AuthStatus, HealthResult, HostToWebview, ProviderAuthState, SignInFlow } from './protocol';
-import { stripAnsi } from './strip-ansi';
+import { AGENTS, AGENT_LIST, type AgentId, buildAugmentedPath, resolveAgentBinary } from '../agents';
+import { detectLimit } from '../pool/roster';
+import { getPingDir, isExecutable, runCli } from './cli';
+import { LIVE_CHECKS, type LiveCheckResult } from './live-checks';
+import { scanLoginOutput } from './login-scan';
+import { PROBES } from './probes';
+import { collectUsage } from './usage';
+import type { PtyManager } from '../pty/pty-manager';
+import type { AuthStatus, HealthResult, HostToWebview, ProviderAuthState, SignInFlow } from '../protocol';
 
 export type { AuthStatus, ProviderAuthState };
-export { parseClaudeStatus, parseOpencodeAuthList } from './provider-info';
 
 /**
  * Provider sign-in, done in the app the way T3 Code and Antigravity do it: the CLI's own login
@@ -74,8 +73,6 @@ const CONTROLLERS: Record<AgentId, Controller> = {
   },
 };
 
-const STATUS_TIMEOUT_MS = 30_000;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const FLOW_TIMEOUT_MS = 10 * 60_000;
 const POLL_MS = 4000;
 const SUCCESS_LINGER_MS = 6000;
@@ -84,63 +81,9 @@ const LIVE_TIMEOUT_MS = 120_000;
 const HEALTH_HISTORY = 12;
 /** A model that hit a limit rests until a re-test passes, or this long at most. */
 const COOLDOWN_MS = 30 * 60_000;
+const USAGE_REFRESH_MS = 9 * 60_000;
 /** Statuses that mean the CLI can take work. */
 const USABLE: AuthStatus[] = ['signedIn', 'ready'];
-
-const URL_RE = /https?:\/\/[^\s"'<>`\u0007\u001b]+/g;
-const DEVICE_CODE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
-const PASTE_RE = /paste[^\n]{0,40}code|enter[^\n]{0,20}(authorization|verification) code/i;
-
-/** Finds the sign-in link, device code and paste prompt in a CLI's login output. */
-export function scanLoginOutput(raw: string): Pick<SignInFlow, 'url' | 'userCode' | 'needsCode'> {
-  const out = stripAnsi(raw);
-  const urls = (out.match(URL_RE) ?? [])
-    .map((u) => u.replace(/[).,;:\]]+$/, ''))
-    .filter((u) => !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(u));
-  const url = urls[urls.length - 1];
-  let userCode = out.match(DEVICE_CODE_RE)?.[1];
-  if (!userCode && url) {
-    const fromUrl = url.match(/[?&](?:user_code|code)=([A-Z0-9]{4}-[A-Z0-9]{4})\b/);
-    userCode = fromUrl?.[1];
-  }
-  return { url, userCode, needsCode: PASTE_RE.test(out) };
-}
-
-const cliEnv = () => ({ ...process.env, PATH: buildAugmentedPath() });
-
-/** Runs a short command: argument array (no shell), time and output limits, stdin closed. */
-function runCli(binary: string): RunFn {
-  return (args, timeoutMs = STATUS_TIMEOUT_MS, cwd = os.homedir()) =>
-    new Promise((resolve) => {
-      const child = cp.execFile(
-        binary,
-        args,
-        { cwd, env: cliEnv(), timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
-        (err, stdout, stderr) => {
-          const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : -1) : 0;
-          resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
-        }
-      );
-      // Some CLIs wait for piped input until stdin closes.
-      child.stdin?.end();
-    });
-}
-
-/** An empty folder for live checks, so no CLI loads a project's files or instructions. */
-let pingDir: string | undefined;
-function getPingDir(): string {
-  if (!pingDir || !fs.existsSync(pingDir)) pingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-pool-health-'));
-  return pingDir;
-}
-
-function isExecutable(file: string): boolean {
-  try {
-    fs.accessSync(file, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 interface ActiveFlow {
   terminalId: string;
@@ -156,6 +99,7 @@ export class ProviderAuthService implements vscode.Disposable {
   private readonly states = new Map<AgentId, ProviderAuthState>();
   private readonly flows = new Map<AgentId, ActiveFlow>();
   private readonly probing = new Map<AgentId, Promise<void>>();
+  private readonly usageRunning = new Set<AgentId>();
   private flowCounter = 0;
   private disposed = false;
   private schedule?: { timer: NodeJS.Timeout; minutes: number; live: boolean };
@@ -219,6 +163,8 @@ export class ProviderAuthService implements vscode.Disposable {
           credentials: r.credentials,
           checkedAt: Date.now(),
         });
+        // A re-check by hand always refreshes usage; background checks at most every few minutes.
+        if (r.status === 'signedIn' || r.status === 'ready') void this.refreshUsage(id, binary, !quiet);
       } catch (err) {
         console.error(`[Agent Pool] ${id} auth probe failed`, err);
         this.patch(id, { status: 'error', detail: 'Status check failed.' });
@@ -226,6 +172,21 @@ export class ProviderAuthService implements vscode.Disposable {
     })().finally(() => this.probing.delete(id));
     this.probing.set(id, run);
     return run;
+  }
+
+  /** Tokens and cost per model, from the CLI's own records. Never blocks the status check. */
+  private async refreshUsage(id: AgentId, binary: string, force: boolean): Promise<void> {
+    const last = this.states.get(id)?.tokenUsage?.at ?? 0;
+    if (this.usageRunning.has(id) || (!force && Date.now() - last < USAGE_REFRESH_MS)) return;
+    this.usageRunning.add(id);
+    try {
+      const report = await collectUsage(id, runCli(binary), this.states.get(id)?.account);
+      if (report) this.patch(id, { tokenUsage: report });
+    } catch (err) {
+      console.error(`[Agent Pool] ${id} usage read failed`, err);
+    } finally {
+      this.usageRunning.delete(id);
+    }
   }
 
   /* ---------- health checks ---------- */

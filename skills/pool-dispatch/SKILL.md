@@ -1,13 +1,17 @@
 ---
 name: pool-dispatch
-description: How an Agent Pool orchestrator picks a worker and a model for each task with `pool spawn`. Use before delegating any task to a worker CLI.
+description: Pick a worker agent and model for each task in an Agent Pool session. Use before delegating with `pool spawn`; only applies where the `pool` command exists.
+metadata:
+  managed-by: agent-pool
 ---
 
 # Pool dispatch
 
-You delegate work with `pool spawn <agent>:<model> "<task>"`. The model pool below is live:
-Agent Pool re-checks every CLI on a schedule and drops models that hit a quota, a rate limit
-or an outage, so what you see can be used now.
+In an Agent Pool session you delegate with `pool spawn <agent>:<model> "<task>"`.
+Run `pool models` to see the live pool: Agent Pool re-checks every CLI every few minutes and
+leaves out models that hit a quota, a rate limit or an outage, so what it lists can be used now.
+Each line is one agent, cheapest model first, tagged `fast`/`balanced`/`strong`, `free`/`paid`
+and `images`.
 
 ## Pick the model
 
@@ -27,12 +31,12 @@ or an outage, so what you see can be used now.
   what "done" means, and the answer format. Ask for a short answer, not a transcript.
 - Split big routine work into independent parts and run several `fast` workers at once.
 - Check a worker's result before you build on it.
-- Don't re-list models for every task. Run `pool models` again only when a spawn fails or the
-  pool may be stale (about every 10 minutes of work). `pool models <agent> <word>` searches
-  one agent's full list (for example `pool models opencode free`).
+- Run `pool models` once before your first delegation, then again only when a spawn fails or
+  about every 10 minutes of work. `pool models <agent> <word>` searches one agent's full list
+  (for example `pool models opencode free`).
 
 ## When a spawn fails
 
-- If the reply says a model hit a limit, it shows fresh options: take the next one that fits.
-  Don't retry the same model.
+- If the reply says a model hit a limit, it lists what is usable now: take the next one that
+  fits. Don't retry the same model.
 - After two failed workers on one task, do it yourself or tell the user what is blocked.

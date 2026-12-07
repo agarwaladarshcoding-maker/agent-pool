@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import type { PersistedSession } from './protocol';
+import type { PersistedSession } from '../protocol';
 
 export type { PersistedSession };
 

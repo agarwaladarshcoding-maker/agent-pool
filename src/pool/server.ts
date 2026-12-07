@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import { resolveNodeBinary } from './pty-manager';
+import { resolveNodeBinary } from '../pty/pty-manager';
 
 export interface SpawnRequest {
   agent: string;
@@ -23,6 +23,9 @@ export interface InfoHandlers {
   models(agent?: string, filter?: string): string;
   skill(): string;
 }
+
+/** A task is passed as one argument, so this is generous; it only stops runaway input. */
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
 export class PoolServer {
   public readonly tempDir: string;
@@ -45,10 +48,16 @@ export class PoolServer {
       let buffer = '';
       conn.setEncoding('utf8');
 
+      let handled = false;
       conn.on('data', async (chunk: string) => {
+        if (handled) return; // one request per connection
         buffer += chunk;
         const nl = buffer.indexOf('\n');
-        if (nl === -1) return;
+        if (nl === -1) {
+          if (buffer.length > MAX_REQUEST_BYTES) conn.destroy();
+          return;
+        }
+        handled = true;
 
         const line = buffer.slice(0, nl).trim();
         buffer = buffer.slice(nl + 1);

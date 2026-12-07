@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { bandOf, buildRoster, detectLimit, listModels, pickModels, resolveModel } from '../model-roster';
+import { bandOf, buildRoster, detectLimit, listModels, pickModels, resolveModel } from '../pool/roster';
 import type { ProviderAuthState, ProviderModel } from '../protocol';
 
 const state = (id: ProviderAuthState['id'], models: ProviderModel[], extra: Partial<ProviderAuthState> = {}): ProviderAuthState => ({

@@ -94,6 +94,11 @@ process.on('message', (msg: HelperCommand) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     send({ type: 'error', id: 'id' in msg ? msg.id : undefined, message });
+    // A spawn that never started must still end, or whoever waits on it waits forever.
+    if (msg.type === 'spawn') {
+      send({ type: 'data', id: msg.id, data: `\r\n[Agent Pool] could not start ${msg.file}: ${message}\r\n` });
+      send({ type: 'exit', id: msg.id, exitCode: -1 });
+    }
   }
 });
 

@@ -54,10 +54,12 @@ export class PtyManager extends EventEmitter {
   private helper: cp.ChildProcess | null = null;
   private readyPromise: Promise<void> | null = null;
   private readonly helperScriptPath: string;
+  /** Terminals started and not yet exited, so they can be ended if the helper dies. */
+  private readonly live = new Set<string>();
 
   constructor(extensionPath: string) {
     super();
-    this.helperScriptPath = path.join(extensionPath, 'out', 'pty-helper.js');
+    this.helperScriptPath = path.join(extensionPath, 'out', 'pty', 'pty-helper.js');
   }
 
   private ensureStarted(): Promise<void> {
@@ -84,9 +86,10 @@ export class PtyManager extends EventEmitter {
         if (msg.type === 'data') {
           this.emit('data', msg.id, msg.data);
         } else if (msg.type === 'exit') {
+          this.live.delete(msg.id);
           this.emit('exit', msg.id, msg.exitCode, msg.signal);
         } else if (msg.type === 'error') {
-          this.emit('error', new Error(msg.message), msg.id);
+          this.reportError(new Error(msg.message), msg.id);
         }
       };
 
@@ -102,7 +105,7 @@ export class PtyManager extends EventEmitter {
           settled = true;
           reject(err);
         }
-        this.emit('error', err);
+        this.reportError(err);
       });
       child.on('exit', (code) => {
         this.helper = null;
@@ -111,14 +114,26 @@ export class PtyManager extends EventEmitter {
           settled = true;
           reject(new Error(`PTY helper exited early with code ${code}`));
         }
+        // Every terminal died with the helper: say so, so no worker waits forever.
+        for (const id of [...this.live]) {
+          this.live.delete(id);
+          this.emit('exit', id, -1);
+        }
       });
     });
 
     return this.readyPromise;
   }
 
+  /** An unhandled 'error' event would throw in the extension host, so only emit it when heard. */
+  private reportError(err: Error, id?: string): void {
+    if (this.listenerCount('error') > 0) this.emit('error', err, id);
+    else console.error(`[Agent Pool] terminal ${id ?? 'helper'} error:`, err.message);
+  }
+
   async spawn(opts: SpawnPtyOptions): Promise<void> {
     await this.ensureStarted();
+    this.live.add(opts.id);
     const mergedEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       if (v !== undefined) {

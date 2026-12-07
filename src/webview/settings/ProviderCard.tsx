@@ -271,6 +271,66 @@ function HealthSection({ auth, disabled }: { auth: ProviderAuthState; disabled: 
   );
 }
 
+const compact = (n: number) =>
+  n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(Math.round(n));
+
+const money = (usd: number) => (usd === 0 ? '$0' : usd < 0.01 ? '<$0.01' : `$${usd.toFixed(2)}`);
+
+/** Tokens and cost per model over the report's window, most used first. */
+function TokenUsageSection({ report }: { report: NonNullable<ProviderAuthState['tokenUsage']> }) {
+  const [all, setAll] = useState(false);
+  const rows = all ? report.models : report.models.slice(0, 5);
+  const showCost = report.models.some((m) => m.costUsd !== undefined);
+  return (
+    <Section label={`Usage · ${report.days} days`}>
+      {report.models.length === 0 ? (
+        <div className="ap-prov-muted">No model calls in the last {report.days} days.</div>
+      ) : (
+        <table className="ap-prov-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>{report.unit === 'sessions' ? 'Sessions' : report.unit === 'messages' ? 'Messages' : 'Calls'}</th>
+              <th>Input</th>
+              <th>Output</th>
+              <th title="Tokens read from the prompt cache">Cached</th>
+              {showCost ? <th>Cost</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((m) => (
+              <tr key={m.model}>
+                <td className="ap-prov-table-model" title={m.model}>
+                  {m.model}
+                </td>
+                <td>{compact(m.count)}</td>
+                <td>{compact(m.input)}</td>
+                <td>{compact(m.output)}</td>
+                <td>{compact(m.cacheRead)}</td>
+                {showCost ? <td>{m.costUsd === undefined ? '–' : money(m.costUsd)}</td> : null}
+              </tr>
+            ))}
+          </tbody>
+          {showCost && report.costUsd !== undefined ? (
+            <tfoot>
+              <tr>
+                <td colSpan={5}>Total</td>
+                <td>{money(report.costUsd)}</td>
+              </tr>
+            </tfoot>
+          ) : null}
+        </table>
+      )}
+      {report.models.length > 5 ? (
+        <button type="button" className="ap-prov-more" onClick={() => setAll((v) => !v)}>
+          {all ? 'Show less' : `Show all ${report.models.length} models`}
+        </button>
+      ) : null}
+      <div className="ap-prov-muted">{report.costNote}</div>
+    </Section>
+  );
+}
+
 function ModelChip({ m }: { m: ProviderAuthState['models'][number] }) {
   const facts = [
     m.group ? `${m.group}/${m.id}` : m.id,
@@ -442,7 +502,7 @@ export function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: Provi
           {auth.status !== 'checking' || auth.health.lastLive ? <HealthSection auth={auth} disabled={flowRunning} /> : null}
 
           {auth.usage.length ? (
-            <Section label="Usage">
+            <Section label="Quota">
               <div className="ap-prov-usage">
                 {auth.usage.map((u) => (
                   <div key={u.label} className="ap-prov-usage-row">
@@ -460,6 +520,8 @@ export function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: Provi
               </div>
             </Section>
           ) : null}
+
+          {auth.tokenUsage ? <TokenUsageSection report={auth.tokenUsage} /> : null}
 
           {auth.credentials?.length ? (
             <Section label={auth.id === 'opencode' ? 'Credentials' : 'Providers'}>

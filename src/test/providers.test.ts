@@ -4,8 +4,9 @@ import { stubVscode } from './helpers';
 
 stubVscode();
 /* eslint-disable @typescript-eslint/no-require-imports */
-const info = require('../provider-info') as typeof import('../provider-info');
-const { scanLoginOutput } = require('../provider-auth') as typeof import('../provider-auth');
+const info = require('../providers/probes') as typeof import('../providers/probes');
+const { scanLoginOutput } = require('../providers/login-scan') as typeof import('../providers/login-scan');
+const live = require('../providers/live-checks') as typeof import('../providers/live-checks');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 test('claude: account, plan and expiry from auth status', () => {
@@ -173,21 +174,21 @@ test('opencode: verbose models carry cost, context and capabilities', () => {
 });
 
 test('live checks: claude, agy and plain CLI output', () => {
-  const ok = info.parseClaudePing(0, JSON.stringify({ is_error: false, result: 'OK', modelUsage: { 'claude-haiku-5-5': {} } }), '');
+  const ok = live.parseClaudePing(0, JSON.stringify({ is_error: false, result: 'OK', modelUsage: { 'claude-haiku-5-5': {} } }), '');
   assert.deepEqual(ok, { ok: true, model: 'claude-haiku-5-5', message: 'Answered a test request.' });
-  assert.equal(info.parseClaudePing(1, JSON.stringify({ is_error: true, result: 'Invalid API key' }), '').message, 'Invalid API key');
-  assert.equal(info.parseAgyPing(0, JSON.stringify({ status: 'SUCCESS', response: 'OK\n' }), '').ok, true);
-  assert.equal(info.parseAgyPing(1, JSON.stringify({ status: 'ERROR', response: 'Quota exceeded' }), '').message, 'Quota exceeded');
-  const oc = info.parsePlainPing(0, '\x1b[0m\n> build · nemotron-3.5-super-vl-free\n\x1b[0m\nOK\n', '');
+  assert.equal(live.parseClaudePing(1, JSON.stringify({ is_error: true, result: 'Invalid API key' }), '').message, 'Invalid API key');
+  assert.equal(live.parseAgyPing(0, JSON.stringify({ status: 'SUCCESS', response: 'OK\n' }), '').ok, true);
+  assert.equal(live.parseAgyPing(1, JSON.stringify({ status: 'ERROR', response: 'Quota exceeded' }), '').message, 'Quota exceeded');
+  const oc = live.parsePlainPing(0, '\x1b[0m\n> build · nemotron-3.5-super-vl-free\n\x1b[0m\nOK\n', '');
   assert.equal(oc.ok, true);
   assert.equal(oc.model, 'nemotron-3.5-super-vl-free');
-  assert.equal(info.parsePlainPing(0, 'OK\n', '\x1b[0m\n> build · big-pickle\n').model, 'big-pickle');
-  assert.deepEqual(info.parsePlainPing(1, '', 'Error: not logged in\n'), { ok: false, message: 'Error: not logged in' });
-  assert.equal(info.parsePlainPing(0, 'Sorry, I cannot.', '').ok, false);
+  assert.equal(live.parsePlainPing(0, 'OK\n', '\x1b[0m\n> build · big-pickle\n').model, 'big-pickle');
+  assert.deepEqual(live.parsePlainPing(1, '', 'Error: not logged in\n'), { ok: false, message: 'Error: not logged in' });
+  assert.equal(live.parsePlainPing(0, 'Sorry, I cannot.', '').ok, false);
 });
 
 test('live checks: claude ping stays cheap', () => {
-  const args = info.LIVE_CHECKS.claude.args([]);
+  const args = live.LIVE_CHECKS.claude.args([]);
   for (const flag of ['--tools', '--strict-mcp-config', '--setting-sources', '--model']) assert.ok(args.includes(flag), flag);
-  assert.deepEqual(info.LIVE_CHECKS.agy.args([{ id: 'g-high' }, { id: 'g-low' }]).slice(-2), ['--model', 'g-low']);
+  assert.deepEqual(live.LIVE_CHECKS.agy.args([{ id: 'g-high' }, { id: 'g-low' }]).slice(-2), ['--model', 'g-low']);
 });

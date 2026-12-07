@@ -1,4 +1,4 @@
-import type { AgentId, ProviderAuthState, ProviderModel } from './protocol';
+import type { AgentId, ProviderAuthState, ProviderModel } from '../protocol';
 
 /**
  * The model pool: a few picked models per worker, served live to the orchestrator by

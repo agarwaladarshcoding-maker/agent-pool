@@ -2173,3 +2173,46 @@ body,
 .ap-prov-health-dot.ap-bad {
   background: var(--ag-danger);
 }
+
+/* ---------- token usage table ---------- */
+
+.ap-prov-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-prov-table th {
+  padding: 0 8px 5px;
+  font-weight: 500;
+  color: var(--ag-text-dim);
+  text-align: right;
+}
+
+.ap-prov-table td {
+  padding: 4px 8px;
+  border-top: 1px solid var(--ag-border);
+  color: var(--ag-text-muted);
+  text-align: right;
+}
+
+.ap-prov-table th:first-child,
+.ap-prov-table td:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.ap-prov-table-model {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ag-font-mono);
+  color: var(--ag-text) !important;
+}
+
+.ap-prov-table tfoot td {
+  font-weight: 600;
+  color: var(--ag-text);
+}

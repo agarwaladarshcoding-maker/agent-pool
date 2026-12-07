@@ -7,31 +7,17 @@ import {
   buildAugmentedPath,
   listRecentCliSessionIds,
   resolveAgentBinary,
-} from './agents';
-import { PoolServer, type SpawnRequest, type SpawnResponse } from './pool-server';
-import { PtyManager } from './pty-manager';
+} from '../agents';
+import { PoolServer, type SpawnRequest, type SpawnResponse } from '../pool/server';
+import { PtyManager } from '../pty/pty-manager';
 import { WorkerStreamAdapter } from './stream-formatter';
-import { stripAnsi } from './strip-ansi';
+import { stripAnsi } from '../strip-ansi';
 
-export type { ChatSessionEvent } from './protocol';
-import type { ChatSessionEvent, ProviderAuthState } from './protocol';
-import { buildRoster, listModels, resolveModel } from './model-roster';
-import * as fs from 'fs';
-import * as path from 'path';
+export type { ChatSessionEvent } from '../protocol';
+import type { ChatSessionEvent, ProviderAuthState } from '../protocol';
+import { buildRoster, listModels, resolveModel } from '../pool/roster';
+import { skillBody } from '../pool/skill';
 
-/** The pool-dispatch skill, without its frontmatter (shipped in skills/, read once). */
-let skillText: string | undefined;
-function readSkill(): string {
-  if (skillText === undefined) {
-    try {
-      const raw = fs.readFileSync(path.join(__dirname, '..', 'skills', 'pool-dispatch', 'SKILL.md'), 'utf8');
-      skillText = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
-    } catch {
-      skillText = 'Pick the smallest model that fits the task, free before paid. Run `pool models` to see the pool.';
-    }
-  }
-  return skillText;
-}
 
 interface ActiveWorker {
   agent: AgentId;
@@ -67,6 +53,7 @@ export class ChatSession extends EventEmitter {
   private initialPromptSent = false;
   private bootstrapTimer: NodeJS.Timeout | null = null;
   private discoverTimer: NodeJS.Timeout | null = null;
+  private discoverAttempts = 0;
   private orchOutputBuf = '';
   private disposed = false;
 
@@ -112,7 +99,7 @@ export class ChatSession extends EventEmitter {
           ? listModels(agent as AgentId, this.provider(agent as AgentId), filter)
           : `Agent "${agent}" is not allowed in this session.`;
       },
-      skill: () => `${readSkill()}\n\n## The pool now\n\n${this.pool()}`,
+      skill: () => `${skillBody()}\n\n## The pool now\n\n${this.pool()}`,
     });
 
     this.ptyManager.on('data', this.onPtyData);
@@ -135,7 +122,7 @@ export class ChatSession extends EventEmitter {
       `do NOT substitute or fall back to another allowed agent and do NOT answer on that agent's behalf — ` +
       `instead, clearly tell the user that the requested agent is not allowed in this session (and list which agents are allowed, if any).` +
       (this.allowedWorkers.size
-        ? ` Before your first pool spawn, run \`pool skill\` once: it shows the live model pool and how to pick a model for each task.`
+        ? ` Before your first pool spawn, follow your pool-dispatch skill (if you don't have it, run \`pool skill\`) and run \`pool models\` for the live model pool.`
         : '')
     );
   }
@@ -247,7 +234,8 @@ export class ChatSession extends EventEmitter {
           chatId: this.chatId,
           cliSessionId: created,
         } satisfies ChatSessionEvent);
-      } else if (!this.disposed) {
+      } else if (!this.disposed && ++this.discoverAttempts < 15) {
+        // Give up after about two minutes: the session then simply can't be resumed by id.
         this.scheduleCliSessionDiscovery(8000);
       }
     }, delayMs);
@@ -400,7 +388,9 @@ export class ChatSession extends EventEmitter {
     if (this.disposed || !id.startsWith(`${this.chatId}:`)) return;
 
     if (id === this.orchestratorNodeId) {
-      this.orchOutputBuf += data;
+      // Only read until the first prompt goes in; kept short so a long session can't grow it.
+      if (!this.bootstrapSent || !this.initialPromptSent) this.orchOutputBuf = (this.orchOutputBuf + data).slice(-64 * 1024);
+      else this.orchOutputBuf = '';
       const orch = this.agentRegistry[this.orchestratorId];
       if (orch && !orch.supportsSystemPromptFlag && !this.bootstrapSent) {
         this.scheduleBootstrap(1200);
@@ -411,7 +401,8 @@ export class ChatSession extends EventEmitter {
 
     const worker = this.activeWorkers.get(id);
     if (worker) {
-      worker.output += data;
+      // The raw stream is only a fallback answer: keep its tail, so a chatty worker can't grow it without bound.
+      worker.output = (worker.output + data).slice(-2 * 1024 * 1024);
       const formatted = worker.streamAdapter.feed(data);
       if (formatted) {
         this.emit('ui', {
