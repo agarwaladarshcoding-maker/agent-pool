@@ -9,3 +9,5 @@ Screenshot*.png
 BUILD_REPORT.md
 **/*.map
 *.vsix
+codemap/**
+.claude/**
