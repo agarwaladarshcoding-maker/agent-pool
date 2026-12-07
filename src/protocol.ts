@@ -35,7 +35,22 @@ export interface AgentPoolSettings {
   healthCheckLive: boolean;
   /** The orchestrator edits files in the open folder without asking; other folders still ask. */
   workspaceAutoEdit: boolean;
+  /** Size, in canvas pixels, a new worker terminal opens at. */
+  workerWidth: number;
+  workerHeight: number;
 }
+
+export const WORKER_SIZE_LIMITS = { minWidth: 320, maxWidth: 1400, minHeight: 200, maxHeight: 900 } as const;
+
+/** Keep-awake (macOS caffeinate) state; endsAt is null when off. */
+export interface KeepAwakeState {
+  endsAt: number | null;
+  /** False where caffeinate is not available (not macOS). */
+  supported: boolean;
+}
+
+/** Longest keep-awake the UI may ask for: 24 hours. */
+export const MAX_KEEP_AWAKE_MINUTES = 24 * 60;
 
 export const HEALTH_CHECK_MINUTES = [0, 5, 10, 30, 60] as const;
 export type HealthCheckMinutes = (typeof HEALTH_CHECK_MINUTES)[number];
@@ -237,7 +252,8 @@ export type HostToWebview =
   | { type: 'settings:state'; settings: AgentPoolSettings; defaults: AgentPoolSettings }
   | { type: 'providers:state'; providers: ProviderAuthState[] }
   | { type: 'chat:deleted'; chatId: string }
-  | { type: 'chat:archived'; chatId: string; archivedAt?: number };
+  | { type: 'chat:archived'; chatId: string; archivedAt?: number }
+  | { type: 'keepAwake:state'; state: KeepAwakeState };
 
 /* ---------- webview -> host ---------- */
 
@@ -275,7 +291,13 @@ export type WebviewToHost =
   | { type: 'provider:openUrl'; id: AgentId }
   | { type: 'provider:copy'; id: AgentId; what: 'url' | 'code' }
   /** Open an http(s) link clicked in a terminal, in the user's browser. */
-  | { type: 'ui:openUrl'; url: string };
+  | { type: 'ui:openUrl'; url: string }
+  /** The user stopped a worker; the reason (may be empty) is passed back to the orchestrator. */
+  | { type: 'worker:cancel'; id: string; reason: string }
+  /** Keep the computer awake for `minutes` (replaces any running timer). */
+  | { type: 'keepAwake:start'; minutes: number }
+  | { type: 'keepAwake:stop' }
+  | { type: 'keepAwake:get' };
 
 const MAX_ID = 200;
 const MAX_TITLE = 500;
@@ -350,6 +372,17 @@ export function parseWebviewMessage(raw: unknown): WebviewToHost | null {
         : null;
     case 'ui:openUrl':
       return str(m.url, 4096) && /^https?:\/\//i.test(m.url) ? { type: 'ui:openUrl', url: m.url } : null;
+    case 'worker:cancel':
+      return id(m.id) && (m.reason === undefined || str(m.reason, 2000))
+        ? { type: 'worker:cancel', id: m.id, reason: typeof m.reason === 'string' ? m.reason.trim() : '' }
+        : null;
+    case 'keepAwake:start':
+      return Number.isInteger(m.minutes) && (m.minutes as number) > 0 && (m.minutes as number) <= MAX_KEEP_AWAKE_MINUTES
+        ? { type: 'keepAwake:start', minutes: m.minutes as number }
+        : null;
+    case 'keepAwake:stop':
+    case 'keepAwake:get':
+      return { type: m.type };
     case 'provider:copy':
       return isAgentId(m.id) && (m.what === 'url' || m.what === 'code')
         ? { type: 'provider:copy', id: m.id, what: m.what }

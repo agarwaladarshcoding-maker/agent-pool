@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { HEALTH_CHECK_MINUTES, isAgentId, type AgentPoolSettings } from './protocol';
+import { HEALTH_CHECK_MINUTES, WORKER_SIZE_LIMITS, isAgentId, type AgentPoolSettings } from './protocol';
 
 export type { AgentPoolSettings };
 
@@ -16,7 +16,12 @@ export const DEFAULT_SETTINGS: Readonly<AgentPoolSettings> = Object.freeze({
   healthCheckMinutes: 10,
   healthCheckLive: false,
   workspaceAutoEdit: true,
+  workerWidth: 560,
+  workerHeight: 340,
 });
+
+const intIn = (v: unknown, min: number, max: number): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : undefined;
 
 const STORAGE_KEY = 'agentPool.settings.v1';
 
@@ -28,6 +33,8 @@ const validators: { [K in keyof AgentPoolSettings]: (value: unknown) => AgentPoo
   healthCheckMinutes: (v) => HEALTH_CHECK_MINUTES.find((m) => m === v),
   healthCheckLive: (v) => (typeof v === 'boolean' ? v : undefined),
   workspaceAutoEdit: (v) => (typeof v === 'boolean' ? v : undefined),
+  workerWidth: (v) => intIn(v, WORKER_SIZE_LIMITS.minWidth, WORKER_SIZE_LIMITS.maxWidth),
+  workerHeight: (v) => intIn(v, WORKER_SIZE_LIMITS.minHeight, WORKER_SIZE_LIMITS.maxHeight),
 };
 
 /** Keeps only known keys with valid values. */
