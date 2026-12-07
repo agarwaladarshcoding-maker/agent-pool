@@ -11,7 +11,8 @@
     "Other"
   ],
   "activationEvents": [
-    "onCommand:agentPool.newChat"
+    "onCommand:agentPool.newChat",
+    "onWebviewPanel:agentPool"
   ],
   "main": "./out/extension.js",
   "contributes": {

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { ArchiveRestore, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
+import React from 'react';
+import { ArchiveRestore, Trash2 } from 'lucide-react';
+import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
 import type { AgentStatus } from '../../protocol';
 import type { AgentPoolSettings, ChatRecord, ProviderAuthState, SettingsState } from '../types';
@@ -116,116 +117,6 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
 
 /* ---------- Providers ---------- */
 
-const STATUS_LABEL: Record<ProviderAuthState['status'], string> = {
-  checking: 'Checking…',
-  signedIn: 'Signed in',
-  signedOut: 'Signed out',
-  unknown: 'Status unknown',
-  notInstalled: 'Not installed',
-  error: 'Check failed',
-};
-
-/** Hides an email until clicked (after T3 Code's RedactedSensitiveText). */
-function RedactedEmail({ email }: { email: string }) {
-  const [shown, setShown] = useState(false);
-  const [user, domain] = email.split('@');
-  const masked = `${user.slice(0, 1)}•••${domain ? `@${domain}` : ''}`;
-  return (
-    <button
-      type="button"
-      className="ap-set-redacted"
-      onClick={() => setShown((v) => !v)}
-      aria-label={shown ? 'Hide email' : 'Reveal email'}
-      title={shown ? 'Click to hide' : 'Click to reveal'}
-    >
-      {shown ? email : masked}
-    </button>
-  );
-}
-
-function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: ProviderAuthState }) {
-  const [method, setMethod] = useState(auth.signInMethods[0]?.id ?? 'default');
-  const recheck = () => vscodeApi.postMessage({ type: 'provider:recheck', id: auth.id });
-  const installed = auth.status !== 'notInstalled' && agent?.installed !== false;
-  const working = auth.busy || auth.status === 'checking';
-
-  const description =
-    auth.status === 'signedIn' && auth.email ? (
-      <>
-        Signed in as <RedactedEmail email={auth.email} />
-        {auth.detail ? ` · ${auth.detail}` : ''}
-      </>
-    ) : auth.busy ? (
-      'Finish in the terminal that opened, then come back here.'
-    ) : (
-      auth.detail ??
-      (auth.status === 'signedOut' ? 'Not signed in.' : auth.status === 'checking' ? 'Checking sign-in…' : '')
-    );
-
-  return (
-    <SettingsGroup
-      title={auth.displayName}
-      aside={agent?.version ? <span className="ap-set-muted">{agent.version}</span> : undefined}
-    >
-      {!installed ? (
-        <SettingsRow
-          title="Not installed"
-          description={
-            <>
-              <code>{auth.id}</code> was not found on your PATH. Install it, then re-check.
-            </>
-          }
-          control={
-            <Button onClick={recheck}>
-              <RefreshCw size={13} /> Re-check
-            </Button>
-          }
-        />
-      ) : (
-        <SettingsRow
-          title={
-            <>
-              Account
-              <span className={`ap-set-pill ap-set-pill-${auth.status}`}>{STATUS_LABEL[auth.status]}</span>
-            </>
-          }
-          description={<span role="status">{description}</span>}
-          control={
-            <>
-              {auth.status !== 'signedIn' && auth.signInMethods.length > 1 ? (
-                <Select
-                  value={method}
-                  onChange={setMethod}
-                  options={auth.signInMethods.map((m) => ({ value: m.id, label: m.label }))}
-                />
-              ) : null}
-              {auth.status !== 'signedIn' ? (
-                <Button variant="primary" disabled={working} onClick={() => vscodeApi.postMessage({ type: 'provider:signIn', id: auth.id, method })}>
-                  <LogIn size={13} /> Sign in
-                </Button>
-              ) : null}
-              {auth.canSignOut && auth.status !== 'signedOut' ? (
-                <Button disabled={working} onClick={() => vscodeApi.postMessage({ type: 'provider:signOut', id: auth.id })}>
-                  <LogOut size={13} /> Sign out
-                </Button>
-              ) : null}
-              <Button
-                variant="ghost"
-                aria-label={`Re-check ${auth.displayName}`}
-                title="Re-check"
-                disabled={auth.status === 'checking'}
-                onClick={recheck}
-              >
-                <RefreshCw size={13} className={auth.status === 'checking' ? 'ap-spin' : undefined} />
-              </Button>
-            </>
-          }
-        />
-      )}
-    </SettingsGroup>
-  );
-}
-
 export function ProvidersPage({
   agents,
   providers,
@@ -237,8 +128,8 @@ export function ProvidersPage({
   return (
     <>
       <p className="ap-set-intro">
-        Agent Pool never stores provider keys. Each CLI keeps its own sign-in; signing in opens the CLI's own
-        login in a terminal.
+        Each CLI keeps its own sign-in; Agent Pool never stores keys or tokens. Sign in runs the CLI's own login
+        right here: open the link, approve in your browser, and paste a code back if the CLI asks for one.
       </p>
       {providers.map((p) => (
         <ProviderCard key={p.id} auth={p} agent={agents?.find((a) => a.id === p.id)} />

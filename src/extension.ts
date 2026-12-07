@@ -19,24 +19,38 @@ export function activate(context: vscode.ExtensionContext): void {
     console.error('[Agent Pool] failed to remove legacy accounts', err);
   });
 
+  const webviewRoot = path.join(context.extensionPath, 'out', 'webview');
+  const panelOptions: vscode.WebviewPanelOptions & vscode.WebviewOptions = {
+    enableScripts: true,
+    retainContextWhenHidden: true,
+    localResourceRoots: [vscode.Uri.file(webviewRoot)],
+  };
+
   const disposable = vscode.commands.registerCommand('agentPool.newChat', () => {
     if (currentPanel) {
       currentPanel.reveal(vscode.ViewColumn.One);
       void currentPanel.webview.postMessage({ type: 'ui:openNewChat' } satisfies HostToWebview);
       return;
     }
+    setupPanel(vscode.window.createWebviewPanel('agentPool', 'Agent Pool', vscode.ViewColumn.One, panelOptions));
+  });
 
-    const webviewRoot = path.join(context.extensionPath, 'out', 'webview');
-    const panel = vscode.window.createWebviewPanel(
-      'agentPool',
-      'Agent Pool',
-      vscode.ViewColumn.One,
-      {
-        enableScripts: true,
-        retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.file(webviewRoot)],
-      }
-    );
+  // After a reload VS Code restores the Agent Pool tab empty unless we fill it again.
+  context.subscriptions.push(
+    vscode.window.registerWebviewPanelSerializer('agentPool', {
+      async deserializeWebviewPanel(panel: vscode.WebviewPanel) {
+        if (currentPanel) {
+          panel.dispose();
+          currentPanel.reveal();
+          return;
+        }
+        panel.webview.options = panelOptions;
+        setupPanel(panel);
+      },
+    })
+  );
+
+  function setupPanel(panel: vscode.WebviewPanel): void {
     currentPanel = panel;
     const post = (message: HostToWebview): Thenable<boolean> => panel.webview.postMessage(message);
 
@@ -77,15 +91,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     };
 
-    const providerAuth = new ProviderAuthService((providers) =>
-      post({ type: 'providers:state', providers })
-    );
-
-    // A CLI's login can finish while its terminal stays open; re-check when the user comes back.
-    panel.onDidChangeViewState(({ webviewPanel }) => {
-      if (!webviewPanel.active) return;
-      for (const p of providerAuth.list()) if (p.busy) void providerAuth.probe(p.id);
-    });
+    const providerAuth = new ProviderAuthService(ptyManager, (msg) => void post(msg));
 
     const postSettings = (settings = settingsStore.get()) =>
       post({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
@@ -139,6 +145,18 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         case 'provider:signOut':
           await providerAuth.signOut(msg.id);
+          break;
+        case 'provider:cancel':
+          providerAuth.cancel(msg.id);
+          break;
+        case 'provider:submitCode':
+          providerAuth.submitCode(msg.id, msg.code);
+          break;
+        case 'provider:openUrl':
+          await providerAuth.openUrl(msg.id);
+          break;
+        case 'provider:copy':
+          await providerAuth.copy(msg.id, msg.what);
           break;
         case 'settings:get':
           postSettings();
@@ -239,13 +257,19 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case 'pty:nodeReady':
+          if (providerAuth.ownsTerminal(msg.id)) {
+            providerAuth.resize(msg.id, msg.cols, msg.rows);
+            break;
+          }
           await getSessionForNode(msg.id)?.onNodeReady(msg.id, msg.cols, msg.rows);
           break;
         case 'pty:write':
-          getSessionForNode(msg.id)?.writeToNode(msg.id, msg.data);
+          if (providerAuth.ownsTerminal(msg.id)) providerAuth.write(msg.id, msg.data);
+          else getSessionForNode(msg.id)?.writeToNode(msg.id, msg.data);
           break;
         case 'pty:resize':
-          getSessionForNode(msg.id)?.resizeNode(msg.id, msg.cols, msg.rows);
+          if (providerAuth.ownsTerminal(msg.id)) providerAuth.resize(msg.id, msg.cols, msg.rows);
+          else getSessionForNode(msg.id)?.resizeNode(msg.id, msg.cols, msg.rows);
           break;
       }
     });
@@ -261,7 +285,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
 
     panel.webview.html = getPanelHtml(panel.webview, webviewRoot);
-  });
+  }
 
   context.subscriptions.push(disposable);
 }

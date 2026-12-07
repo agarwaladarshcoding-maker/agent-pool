@@ -31,19 +31,84 @@ export interface AgentPoolSettings {
   defaultWorkers: AgentId[];
 }
 
-export type AuthStatus = 'checking' | 'signedIn' | 'signedOut' | 'unknown' | 'notInstalled' | 'error';
+export type AuthStatus =
+  | 'checking'
+  | 'signedIn'
+  | 'ready'
+  | 'signedOut'
+  | 'unknown'
+  | 'notInstalled'
+  | 'error';
+
+/** Who the CLI is signed in as. Only display fields: tokens and keys never leave the CLI. */
+export interface ProviderAccount {
+  name?: string;
+  email?: string;
+  /** e.g. "Claude Pro", "Subscription active". */
+  plan?: string;
+  /** e.g. "Claude subscription", "Google account", "API key". */
+  method?: string;
+  org?: string;
+  /** ISO time the sign-in expires. */
+  expiresAt?: string;
+}
+
+export interface ProviderModel {
+  id: string;
+  label?: string;
+  /** The upstream provider, for CLIs that route to many (OpenCode, Cline). */
+  group?: string;
+}
+
+export interface ProviderUsage {
+  label: string;
+  /** 0..1 of the allowance left. */
+  remaining: number;
+  resetsAt?: string;
+}
+
+/** A saved provider credential, for CLIs that hold several (OpenCode, Cline). */
+export interface ProviderCredential {
+  label: string;
+  /** "API key", "OAuth", ... */
+  kind: string;
+}
+
+export type SignInPhase = 'starting' | 'waiting' | 'verifying' | 'succeeded' | 'failed' | 'cancelled';
+
+/** An in-app sign-in run (after T3 Code's provider auth flows): the CLI runs in a hidden PTY. */
+export interface SignInFlow {
+  kind: 'signIn' | 'signOut';
+  phase: SignInPhase;
+  /** PTY id of the CLI's own login, shown inline in the card. */
+  terminalId: string;
+  /** The sign-in page the CLI printed. */
+  url?: string;
+  /** A device code the user must confirm in the browser. */
+  userCode?: string;
+  /** The CLI is waiting for a code pasted back from the browser. */
+  needsCode: boolean;
+  message: string;
+  startedAt: number;
+  expiresAt: number;
+}
 
 export interface ProviderAuthState {
   id: AgentId;
   displayName: string;
   status: AuthStatus;
-  /** Short human text, e.g. "Claude subscription · max" or "2 credentials". */
+  /** Short human text about the status. */
   detail?: string;
-  email?: string;
+  account?: ProviderAccount;
+  models: ProviderModel[];
+  usage: ProviderUsage[];
+  credentials?: ProviderCredential[];
+  /** How this CLI authenticates, in a few words. */
+  authKind: string;
   signInMethods: { id: string; label: string }[];
   canSignOut: boolean;
-  /** True while a sign-in/sign-out we started is still running. */
-  busy: boolean;
+  flow?: SignInFlow;
+  checkedAt?: number;
 }
 
 export interface PersistedSession {
@@ -120,7 +185,11 @@ export type WebviewToHost =
   | { type: 'settings:reset' }
   | { type: 'provider:recheck'; id?: AgentId }
   | { type: 'provider:signIn'; id: AgentId; method?: string }
-  | { type: 'provider:signOut'; id: AgentId };
+  | { type: 'provider:signOut'; id: AgentId }
+  | { type: 'provider:cancel'; id: AgentId }
+  | { type: 'provider:submitCode'; id: AgentId; code: string }
+  | { type: 'provider:openUrl'; id: AgentId }
+  | { type: 'provider:copy'; id: AgentId; what: 'url' | 'code' };
 
 const MAX_ID = 200;
 const MAX_TITLE = 500;
@@ -185,7 +254,17 @@ export function parseWebviewMessage(raw: unknown): WebviewToHost | null {
         ? { type: 'provider:signIn', id: m.id, method: str(m.method, MAX_ID) ? m.method : undefined }
         : null;
     case 'provider:signOut':
-      return isAgentId(m.id) ? { type: 'provider:signOut', id: m.id } : null;
+    case 'provider:cancel':
+    case 'provider:openUrl':
+      return isAgentId(m.id) ? { type: m.type, id: m.id } : null;
+    case 'provider:submitCode':
+      return isAgentId(m.id) && str(m.code, 4096) && m.code.trim()
+        ? { type: 'provider:submitCode', id: m.id, code: m.code.trim() }
+        : null;
+    case 'provider:copy':
+      return isAgentId(m.id) && (m.what === 'url' || m.what === 'code')
+        ? { type: 'provider:copy', id: m.id, what: m.what }
+        : null;
     default:
       return null;
   }

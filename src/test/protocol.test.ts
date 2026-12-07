@@ -49,4 +49,15 @@ test('provider messages only accept known agents', () => {
   assert.equal(parseWebviewMessage({ type: 'provider:signOut', id: '../../bin/sh' }), null);
   assert.deepEqual(parseWebviewMessage({ type: 'provider:recheck' }), { type: 'provider:recheck' });
   assert.equal(parseWebviewMessage({ type: 'provider:recheck', id: 'gpt' }), null);
+  assert.deepEqual(parseWebviewMessage({ type: 'provider:submitCode', id: 'claude', code: ' abc#123 ' }), {
+    type: 'provider:submitCode',
+    id: 'claude',
+    code: 'abc#123',
+  });
+  assert.equal(parseWebviewMessage({ type: 'provider:submitCode', id: 'claude', code: '   ' }), null);
+  assert.equal(parseWebviewMessage({ type: 'provider:copy', id: 'muse', what: 'file:///etc/passwd' }), null);
+  assert.deepEqual(parseWebviewMessage({ type: 'provider:openUrl', id: 'muse', url: 'https://evil' }), {
+    type: 'provider:openUrl',
+    id: 'muse',
+  });
 });
