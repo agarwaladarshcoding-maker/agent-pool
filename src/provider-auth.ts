@@ -4,7 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AGENTS, AGENT_LIST, type AgentId, buildAugmentedPath, resolveAgentBinary } from './agents';
-import { LIVE_CHECKS, PROBES, type RunFn } from './provider-info';
+import { detectLimit } from './model-roster';
+import { LIVE_CHECKS, PROBES, type LiveCheckResult, type RunFn } from './provider-info';
 import type { PtyManager } from './pty-manager';
 import type { AuthStatus, HealthResult, HostToWebview, ProviderAuthState, SignInFlow } from './protocol';
 import { stripAnsi } from './strip-ansi';
@@ -81,6 +82,8 @@ const SUCCESS_LINGER_MS = 6000;
 const MAX_SCAN = 64 * 1024;
 const LIVE_TIMEOUT_MS = 120_000;
 const HEALTH_HISTORY = 12;
+/** A model that hit a limit rests until a re-test passes, or this long at most. */
+const COOLDOWN_MS = 30 * 60_000;
 /** Statuses that mean the CLI can take work. */
 const USABLE: AuthStatus[] = ['signedIn', 'ready'];
 
@@ -175,6 +178,7 @@ export class ProviderAuthService implements vscode.Disposable {
         signInMethods: c.signInMethods,
         canSignOut: Boolean(c.signOut),
         health: { running: false, history: [] },
+        cooldowns: [],
       });
     }
     pty.on('data', this.onPtyData);
@@ -250,8 +254,54 @@ export class ProviderAuthService implements vscode.Disposable {
 
   private async runScheduled(): Promise<void> {
     const live = Boolean(this.schedule?.live);
-    await Promise.all(AGENT_LIST.map((a) => this.checkOne(a.id, live, true)));
+    await Promise.all(AGENT_LIST.map((a) => this.checkOne(a.id, live, true).then(() => this.retestCooldowns(a.id))));
     this.markNext();
+  }
+
+  /**
+   * Called when a worker exits. If its output shows a quota, rate limit or missing model, that
+   * model rests (left out of the pool) and the orchestrator gets the fresh options in the reply.
+   */
+  public reportWorkerExit(id: AgentId, model: string | undefined, exitCode: number, output: string): string | undefined {
+    const reason = detectLimit(exitCode, output);
+    if (!reason) return undefined;
+    const now = Date.now();
+    const key = model ?? '';
+    const state = this.states.get(id);
+    if (!state) return undefined;
+    const rest = state.cooldowns.filter((c) => c.model !== key);
+    this.patch(id, { cooldowns: [...rest, { model: key, reason, since: now, until: now + COOLDOWN_MS }] });
+    return reason;
+  }
+
+  /** Re-tests each resting model with one tiny request; those that answer go back in the pool. */
+  private async retestCooldowns(id: AgentId): Promise<void> {
+    const now = Date.now();
+    const state = this.states.get(id);
+    if (!state?.cooldowns.length) return;
+    const keep = state.cooldowns.filter((c) => c.until > now);
+    for (const c of [...keep]) {
+      const r = await this.ping(id, c.model || undefined);
+      if (r.ok) keep.splice(keep.indexOf(c), 1);
+    }
+    // Cooldowns may have been added while the re-tests ran: keep those too.
+    const added = (this.states.get(id)?.cooldowns ?? []).filter((c) => c.since > now);
+    this.patch(id, { cooldowns: [...keep.filter((c) => !added.some((a) => a.model === c.model)), ...added] });
+  }
+
+  private async ping(id: AgentId, model?: string): Promise<LiveCheckResult> {
+    const check = LIVE_CHECKS[id];
+    try {
+      const { code, stdout, stderr } = await runCli(resolveAgentBinary(AGENTS[id].binary))(
+        check.args(this.states.get(id)?.models ?? [], model),
+        LIVE_TIMEOUT_MS,
+        getPingDir()
+      );
+      return check.parse(code, stdout, stderr ?? '');
+    } catch (err) {
+      console.error(`[Agent Pool] ${id} live check failed`, err);
+      return { ok: false, message: 'The check could not run.' };
+    }
   }
 
   private async checkOne(id: AgentId, live: boolean, scheduled: boolean): Promise<void> {
@@ -277,22 +327,10 @@ export class ProviderAuthService implements vscode.Disposable {
 
   /** Sends the CLI one tiny request and records whether it answered. */
   private async liveCheck(id: AgentId): Promise<{ ok: boolean; message: string }> {
-    const check = LIVE_CHECKS[id];
     const state = this.states.get(id)!;
     this.patch(id, { health: { ...state.health, running: true } });
     const started = Date.now();
-    let result: { ok: boolean; model?: string; message: string };
-    try {
-      const { code, stdout, stderr } = await runCli(resolveAgentBinary(AGENTS[id].binary))(
-        check.args(state.models),
-        LIVE_TIMEOUT_MS,
-        getPingDir()
-      );
-      result = check.parse(code, stdout, stderr ?? '');
-    } catch (err) {
-      console.error(`[Agent Pool] ${id} live check failed`, err);
-      result = { ok: false, message: 'The check could not run.' };
-    }
+    const result = await this.ping(id);
     const at = Date.now();
     const lastLive = { at, ok: result.ok, live: true, latencyMs: at - started, model: result.model, message: result.message };
     const health = this.states.get(id)!.health;

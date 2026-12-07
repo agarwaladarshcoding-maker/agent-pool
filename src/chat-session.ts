@@ -16,8 +16,26 @@ import { stripAnsi } from './strip-ansi';
 export type { ChatSessionEvent } from './protocol';
 import type { ChatSessionEvent, ProviderAuthState } from './protocol';
 import { buildRoster, listModels, resolveModel } from './model-roster';
+import * as fs from 'fs';
+import * as path from 'path';
+
+/** The pool-dispatch skill, without its frontmatter (shipped in skills/, read once). */
+let skillText: string | undefined;
+function readSkill(): string {
+  if (skillText === undefined) {
+    try {
+      const raw = fs.readFileSync(path.join(__dirname, '..', 'skills', 'pool-dispatch', 'SKILL.md'), 'utf8');
+      skillText = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
+    } catch {
+      skillText = 'Pick the smallest model that fits the task, free before paid. Run `pool models` to see the pool.';
+    }
+  }
+  return skillText;
+}
 
 interface ActiveWorker {
+  agent: AgentId;
+  model?: string;
   output: string;
   streamAdapter: WorkerStreamAdapter;
   resolve: (res: SpawnResponse) => void;
@@ -37,6 +55,7 @@ export class ChatSession extends EventEmitter {
   private readonly isResume: boolean;
   private readonly agentRegistry: Record<AgentId, AgentDefinition>;
   private readonly providers: () => ProviderAuthState[];
+  private readonly onWorkerExit?: (agent: AgentId, model: string | undefined, exitCode: number, output: string) => string | undefined;
 
   private readonly activeWorkers = new Map<string, ActiveWorker>();
   private readonly nodePositions = new Map<string, { x: number; y: number }>();
@@ -61,8 +80,10 @@ export class ChatSession extends EventEmitter {
     cliSessionId?: string;
     isResume?: boolean;
     agentRegistry?: Record<AgentId, AgentDefinition>;
-    /** The latest provider checks, for the model roster. */
+    /** The latest provider checks, for the model pool. */
     providers?: () => ProviderAuthState[];
+    /** Told when a worker exits; returns a reason if its model hit a limit and now rests. */
+    onWorkerExit?: (agent: AgentId, model: string | undefined, exitCode: number, output: string) => string | undefined;
   }) {
     super();
     this.chatId = opts.chatId ?? 'chat-1';
@@ -75,6 +96,7 @@ export class ChatSession extends EventEmitter {
     this.isResume = Boolean(opts.isResume && opts.cliSessionId);
     this.agentRegistry = opts.agentRegistry ?? AGENTS;
     this.providers = opts.providers ?? (() => []);
+    this.onWorkerExit = opts.onWorkerExit;
 
     const orch = this.agentRegistry[this.orchestratorId];
     if (opts.cliSessionId) {
@@ -83,13 +105,15 @@ export class ChatSession extends EventEmitter {
       this.cliSessionId = crypto.randomUUID();
     }
 
-    this.poolServer = new PoolServer(
-      (req) => this.handleSpawnRequest(req),
-      (agent, filter) =>
-        this.allowedWorkers.has(agent as AgentId)
+    this.poolServer = new PoolServer((req) => this.handleSpawnRequest(req), {
+      models: (agent, filter) => {
+        if (!agent) return this.pool();
+        return this.allowedWorkers.has(agent as AgentId)
           ? listModels(agent as AgentId, this.provider(agent as AgentId), filter)
-          : `Agent "${agent}" is not allowed in this session.`
-    );
+          : `Agent "${agent}" is not allowed in this session.`;
+      },
+      skill: () => `${readSkill()}\n\n## The pool now\n\n${this.pool()}`,
+    });
 
     this.ptyManager.on('data', this.onPtyData);
     this.ptyManager.on('exit', this.onPtyExit);
@@ -103,7 +127,6 @@ export class ChatSession extends EventEmitter {
             .join(', ')
         : 'none';
 
-    const roster = buildRoster([...this.allowedWorkers], this.providers());
     return (
       `You can delegate a task by running \`pool spawn <agent> "<task>"\` in the shell. ` +
       `ONLY the following agents are allowed in this session: ${allowedList}. ` +
@@ -111,8 +134,18 @@ export class ChatSession extends EventEmitter {
       `STRICT RULE: If the user asks you to spawn or delegate to an agent that is NOT in that allowed list, ` +
       `do NOT substitute or fall back to another allowed agent and do NOT answer on that agent's behalf — ` +
       `instead, clearly tell the user that the requested agent is not allowed in this session (and list which agents are allowed, if any).` +
-      (roster ? ` ${roster}` : '')
+      (this.allowedWorkers.size
+        ? ` Before your first pool spawn, run \`pool skill\` once: it shows the live model pool and how to pick a model for each task.`
+        : '')
     );
+  }
+
+  /** The live model pool for this session's workers, one line per agent. */
+  private pool(): string {
+    const roster = buildRoster([...this.allowedWorkers], this.providers());
+    return roster
+      ? roster.split(/ (?=- )/).join('\n')
+      : 'No model information yet. Spawn a plain `<agent>` to use its default model.';
   }
 
   private provider(id: AgentId): ProviderAuthState | undefined {
@@ -330,7 +363,7 @@ export class ChatSession extends EventEmitter {
 
     return new Promise<SpawnResponse>((resolve) => {
       const streamAdapter = new WorkerStreamAdapter(agentDef.oneShotFormat);
-      this.activeWorkers.set(workerId, { output: '', streamAdapter, resolve });
+      this.activeWorkers.set(workerId, { agent: agentId, model, output: '', streamAdapter, resolve });
 
       const bin = resolveAgentBinary(agentDef.binary);
       this.ptyManager
@@ -421,11 +454,14 @@ export class ChatSession extends EventEmitter {
         chatId: this.chatId,
         id,
       } satisfies ChatSessionEvent);
-      worker.resolve({
-        ok: true,
-        output: worker.streamAdapter.getFinalOutput(worker.output),
-        exitCode,
-      });
+      let output = worker.streamAdapter.getFinalOutput(worker.output);
+      const limit = this.onWorkerExit?.(worker.agent, worker.model, exitCode, stripAnsi(output));
+      if (limit) {
+        // Save the orchestrator a lookup: say what happened and what is usable now.
+        const name = worker.model ? `${worker.agent}:${worker.model}` : worker.agent;
+        output += `\n[Agent Pool] ${name} hit a ${limit} and is resting. Usable now:\n${this.pool()}`;
+      }
+      worker.resolve({ ok: true, output, exitCode });
       return;
     }
 

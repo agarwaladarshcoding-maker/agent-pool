@@ -33,6 +33,6 @@ test('store ignores corrupted saved values', () => {
 test('health check settings accept only known intervals', () => {
   assert.deepEqual(validateSettingsPatch({ healthCheckMinutes: 10, healthCheckLive: true }), { healthCheckMinutes: 10, healthCheckLive: true });
   assert.deepEqual(validateSettingsPatch({ healthCheckMinutes: 7, healthCheckLive: 'yes' }), {});
-  assert.equal(DEFAULT_SETTINGS.healthCheckMinutes, 5);
+  assert.equal(DEFAULT_SETTINGS.healthCheckMinutes, 10);
   assert.equal(DEFAULT_SETTINGS.healthCheckLive, false);
 });

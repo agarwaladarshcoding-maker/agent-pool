@@ -144,6 +144,17 @@ export interface ProviderAuthState {
   flow?: SignInFlow;
   checkedAt?: number;
   health: ProviderHealth;
+  /** Models resting after a quota, rate limit or outage; re-tested on each scheduled check. */
+  cooldowns: ModelCooldown[];
+}
+
+export interface ModelCooldown {
+  /** Model ref, or '' for the CLI's default model. */
+  model: string;
+  reason: string;
+  since: number;
+  /** Rests until a re-test passes, or this time at the latest. */
+  until: number;
 }
 
 export interface PersistedSession {

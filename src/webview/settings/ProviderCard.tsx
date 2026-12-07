@@ -254,6 +254,14 @@ function HealthSection({ auth, disabled }: { auth: ProviderAuthState; disabled: 
           </Button>
         </div>
         {live && !live.ok && !health.running ? <div className="ap-prov-detail">{live.message}</div> : null}
+        {auth.cooldowns
+          .filter((c) => c.until > Date.now())
+          .map((c) => (
+            <div key={c.model} className="ap-prov-detail">
+              Resting: <code>{c.model || 'default model'}</code> hit a {c.reason} {formatAgo(c.since)}. Left out of the
+              model pool until a re-check passes.
+            </div>
+          ))}
         <div className="ap-prov-muted">
           {health.nextAt ? `Next automatic check ${new Date(health.nextAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. ` : 'Automatic checks are off. '}
           Check now sends one tiny request through the CLI.

@@ -397,7 +397,8 @@ export interface LiveCheckResult {
  * CLI allows (Claude: Haiku with no tools, MCP or settings, about 1k tokens).
  */
 export interface LiveCheck {
-  args(models: ProviderModel[]): string[];
+  /** `model` re-tests one model; without it the cheapest one is used. */
+  args(models: ProviderModel[], model?: string): string[];
   parse(code: number, stdout: string, stderr: string): LiveCheckResult;
 }
 
@@ -405,7 +406,9 @@ const lastLine = (s: string) =>
   stripAnsi(s)
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l && !/^[{[]/.test(l))
+    // Skip JSON framing; prefer a real message line ("message": "…" counts).
+    .filter((l) => l && !/^[{}[\],]+$/.test(l) && !/^[{[]/.test(l))
+    .map((l) => l.match(/^"message":\s*"(.*)",?$/)?.[1] ?? l)
     .pop();
 
 /** Generic result: exit 0 and an "OK" in the answer. */
@@ -449,22 +452,25 @@ export function parseAgyPing(code: number, stdout: string, stderr: string): Live
 
 export const LIVE_CHECKS: Record<AgentId, LiveCheck> = {
   claude: {
-    args: () => [
-      '-p', PING_PROMPT, '--model', 'haiku', '--output-format', 'json', '--max-turns', '1',
+    args: (_models, model) => [
+      '-p', PING_PROMPT, '--model', model ?? 'haiku', '--output-format', 'json', '--max-turns', '1',
       '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--system-prompt', 'Answer briefly.',
     ],
     parse: parseClaudePing,
   },
   agy: {
     // The lowest effort of the first model family keeps the quota cost small.
-    args: (models) => {
-      const low = models.find((m) => /-low$/.test(m.id))?.id;
+    args: (models, model) => {
+      const low = model ?? models.find((m) => /-low$/.test(m.id))?.id;
       return ['-p', PING_PROMPT, '--output-format', 'json', '--print-timeout', '90s', ...(low ? ['--model', low] : [])];
     },
     parse: parseAgyPing,
   },
-  opencode: { args: () => ['run', PING_PROMPT], parse: parsePlainPing },
+  opencode: { args: (_m, model) => ['run', ...(model ? ['-m', model] : []), PING_PROMPT], parse: parsePlainPing },
   // Plan mode is read-only; auto-approve only stops it waiting for a terminal.
-  cline: { args: () => ['--plan', '--auto-approve', 'true', PING_PROMPT], parse: parsePlainPing },
-  muse: { args: () => ['exec', PING_PROMPT], parse: parsePlainPing },
+  cline: {
+    args: (_m, model) => ['--plan', '--auto-approve', 'true', ...(model ? ['-m', model] : []), PING_PROMPT],
+    parse: parsePlainPing,
+  },
+  muse: { args: (_m, model) => ['exec', ...(model ? ['--model', model] : []), PING_PROMPT], parse: parsePlainPing },
 };

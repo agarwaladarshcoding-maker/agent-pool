@@ -13,7 +13,7 @@ export const DEFAULT_SETTINGS: Readonly<AgentPoolSettings> = Object.freeze({
   confirmArchive: false,
   defaultOrchestrator: '',
   defaultWorkers: [],
-  healthCheckMinutes: 5,
+  healthCheckMinutes: 10,
   healthCheckLive: false,
 });
 
