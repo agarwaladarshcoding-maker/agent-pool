@@ -12,6 +12,8 @@
   ],
   "activationEvents": [
     "onCommand:agentPool.newChat",
+    "onCommand:agentPool.open",
+    "onView:agentPool.home",
     "onWebviewPanel:agentPool"
   ],
   "main": "./out/extension.js",
@@ -20,9 +22,53 @@
       {
         "command": "agentPool.newChat",
         "title": "New Chat",
-        "category": "Agent Pool"
+        "category": "Agent Pool",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentPool.open",
+        "title": "Open",
+        "category": "Agent Pool",
+        "icon": "$(link-external)"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentPool",
+          "title": "Agent Pool",
+          "icon": "media/agent-pool.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentPool": [
+        {
+          "id": "agentPool.home",
+          "name": "Agent Pool"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "agentPool.home",
+        "contents": "Run coding agents side by side: an orchestrator hands tasks to worker CLIs.\n[Open Agent Pool](command:agentPool.open)\n[New Chat](command:agentPool.newChat)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentPool.newChat",
+          "when": "view == agentPool.home",
+          "group": "navigation"
+        },
+        {
+          "command": "agentPool.open",
+          "when": "view == agentPool.home",
+          "group": "navigation"
+        }
+      ]
+    }
   },
   "scripts": {
     "compile": "npm run clean && tsc -p ./ && tsc -p tsconfig.webview.json && esbuild src/webview/index.tsx --bundle --platform=browser --format=iife --outfile=out/webview/webview.js --sourcemap",

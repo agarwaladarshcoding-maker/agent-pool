@@ -40,6 +40,15 @@ export function activate(context: vscode.ExtensionContext): void {
     setupPanel(vscode.window.createWebviewPanel('agentPool', 'Agent Pool', vscode.ViewColumn.One, panelOptions));
   });
 
+  // Activity bar entry: an empty view whose welcome content holds the Open / New Chat buttons.
+  context.subscriptions.push(
+    vscode.commands.registerCommand('agentPool.open', () => {
+      if (currentPanel) currentPanel.reveal(vscode.ViewColumn.One);
+      else setupPanel(vscode.window.createWebviewPanel('agentPool', 'Agent Pool', vscode.ViewColumn.One, panelOptions));
+    }),
+    vscode.window.registerTreeDataProvider('agentPool.home', { getTreeItem: (item: vscode.TreeItem) => item, getChildren: () => [] })
+  );
+
   // After a reload VS Code restores the Agent Pool tab empty unless we fill it again.
   context.subscriptions.push(
     vscode.window.registerWebviewPanelSerializer('agentPool', {
