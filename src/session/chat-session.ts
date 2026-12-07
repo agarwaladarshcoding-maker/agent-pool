@@ -265,6 +265,7 @@ export class ChatSession extends EventEmitter {
         x: pos.x,
         y: pos.y,
         startedAt: Date.now(),
+        agentId: this.orchestratorId,
       },
     } satisfies ChatSessionEvent);
   }
@@ -548,6 +549,8 @@ export class ChatSession extends EventEmitter {
     parentId: string;
     ownerName: string;
     kind: string;
+    /** The CLI that started this subagent; defaults to the orchestrator. */
+    ownerAgent?: AgentId;
   }): boolean {
     if (this.nativeAgents.has(opts.key)) return false;
     const nodeId = `${this.chatId}:native-${++this.nativeCounter}`;
@@ -572,6 +575,7 @@ export class ChatSession extends EventEmitter {
         startedAt: Date.now(),
         task: opts.task,
         native: true,
+        agentId: opts.ownerAgent ?? this.orchestratorId,
       },
     } satisfies ChatSessionEvent);
 
@@ -746,6 +750,7 @@ export class ChatSession extends EventEmitter {
             parentId: workerId,
             ownerName,
             kind: ev.subagentType,
+            ownerAgent: worker.agent,
           })
         ) {
           worker.subagentKeys.add(key);
@@ -841,6 +846,7 @@ export class ChatSession extends EventEmitter {
         parentId: req.parentId,
         startedAt: Date.now(),
         task: req.task,
+        agentId,
       },
     } satisfies ChatSessionEvent);
 

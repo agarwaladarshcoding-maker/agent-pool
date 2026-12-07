@@ -13,6 +13,7 @@ import {
   type NodeTypes,
 } from '@xyflow/react';
 import { useNow } from './useNow';
+import { SquareTerminal } from 'lucide-react';
 import { formatClock } from './types';
 
 export interface MapAgentRecord {
@@ -83,6 +84,11 @@ const MapAgentNode = memo(({ data }: NodeProps) => {
           <strong>{completedWorkers}</strong>
         </div>
       )}
+      {/* The whole card opens it (onNodeClick); this makes that visible. */}
+      <div className="ap-map-open-cli">
+        <SquareTerminal size={11} />
+        <span>Open in CLI</span>
+      </div>
       <Handle type="source" position={Position.Right} className="ap-handle" isConnectable={false} />
     </div>
   );

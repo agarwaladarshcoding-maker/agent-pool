@@ -30,16 +30,18 @@ test('store ignores corrupted saved values', () => {
   assert.equal(store.get().confirmDelete, DEFAULT_SETTINGS.confirmDelete);
 });
 
-test('worker size clamped, rounded, non-numbers dropped, defaults', () => {
-  assert.deepEqual(validateSettingsPatch({ workerWidth: 99999 }), { workerWidth: 1400 });
-  assert.deepEqual(validateSettingsPatch({ workerWidth: 10 }), { workerWidth: 320 });
-  assert.deepEqual(validateSettingsPatch({ workerHeight: 99999 }), { workerHeight: 900 });
-  assert.deepEqual(validateSettingsPatch({ workerHeight: 10 }), { workerHeight: 200 });
-  assert.deepEqual(validateSettingsPatch({ workerWidth: 565.6 }), { workerWidth: 566 });
-  assert.deepEqual(validateSettingsPatch({ workerHeight: 339.4 }), { workerHeight: 339 });
-  assert.deepEqual(validateSettingsPatch({ workerWidth: 'big', workerHeight: null }), {});
-  assert.equal(DEFAULT_SETTINGS.workerWidth, 560);
-  assert.equal(DEFAULT_SETTINGS.workerHeight, 340);
+test('card sizes per CLI: clamped, rounded, partial patches keep defaults, junk dropped', () => {
+  const sizes = (patch: unknown) => validateSettingsPatch({ cardSizes: patch }).cardSizes;
+  assert.deepEqual(sizes({ claude: { width: 99999, height: 10 } })?.claude, { width: 1400, height: 200 });
+  assert.deepEqual(sizes({ agy: { width: 565.6, height: 339.4 } })?.agy, { width: 566, height: 339 });
+  // Untouched CLIs keep the default size.
+  assert.deepEqual(sizes({ agy: { width: 700, height: 500 } })?.opencode, { width: 560, height: 340 });
+  // A bad entry is ignored, unknown CLIs are dropped.
+  const out = sizes({ claude: { width: 'big', height: null }, nope: { width: 600, height: 400 } });
+  assert.deepEqual(out?.claude, { width: 560, height: 340 });
+  assert.equal(out && 'nope' in out, false);
+  assert.equal(sizes('big'), undefined);
+  assert.deepEqual(DEFAULT_SETTINGS.cardSizes.claude, { width: 560, height: 340 });
 });
 
 test('health check settings accept only known intervals', () => {

@@ -7,24 +7,32 @@ import {
   type Node,
 } from '@xyflow/react';
 import { CanvasApp } from './CanvasApp';
+import type { AgentId, CardSize, MapNode } from '../protocol';
 
 interface ChatCliPaneProps {
   chatId: string;
   visible: boolean;
-  workerWidth: number;
-  workerHeight: number;
+  /** Size each CLI's new cards open at, from Settings. */
+  cardSizes?: Partial<Record<AgentId, CardSize>>;
 }
+
+const FALLBACK_SIZE: CardSize = { width: 560, height: 340 };
+const GAP = 30;
+
+const nodeSize = (n: Node): CardSize => ({
+  width: typeof n.width === 'number' ? n.width : (n.measured?.width ?? FALLBACK_SIZE.width),
+  height: typeof n.height === 'number' ? n.height : (n.measured?.height ?? FALLBACK_SIZE.height),
+});
 
 export function ChatCliPane({
   chatId,
   visible,
-  workerWidth = 560,
-  workerHeight = 340,
+  cardSizes,
 }: ChatCliPaneProps): React.ReactElement {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const sizeRef = useRef({ width: workerWidth, height: workerHeight });
-  sizeRef.current = { width: workerWidth, height: workerHeight };
+  const sizesRef = useRef(cardSizes);
+  sizesRef.current = cardSizes;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -32,39 +40,35 @@ export function ChatCliPane({
       if (!msg || typeof msg !== 'object' || msg.chatId !== chatId) return;
 
       if (msg.type === 'node:add' && msg.node) {
-        const { id, title, role, x, y, parentId, startedAt } = msg.node;
+        const { id, title, role, x, y, parentId, startedAt, native, agentId } = msg.node as MapNode;
+        const size = (agentId && sizesRef.current?.[agentId]) || FALLBACK_SIZE;
         setNodes((prev) => {
           let spawnX = x;
           let spawnY = y;
           if (parentId) {
             const parent = prev.find((n) => n.id === parentId);
             if (parent) {
-              const parentWidth =
-                typeof parent.width === 'number'
-                  ? parent.width
-                  : typeof parent.measured?.width === 'number'
-                    ? parent.measured.width
-                    : 560;
-              const { height: workerH } = sizeRef.current;
-              const existingWorkers = prev.filter(
-                (n) => (n.data as { role?: string } | undefined)?.role === 'worker'
-              ).length;
-              spawnX = parent.position.x + parentWidth + 60;
-              spawnY = parent.position.y + existingWorkers * (workerH + 30);
+              spawnX = parent.position.x + nodeSize(parent).width + 60;
+              // Stack under the lowest card already in that column, whatever its size.
+              const column = prev.filter(
+                (n) => n.id !== parentId && Math.abs(n.position.x - spawnX) < 40
+              );
+              spawnY = column.length
+                ? Math.max(...column.map((n) => n.position.y + nodeSize(n).height)) + GAP
+                : parent.position.y;
             }
           }
-          const { width: workerW, height: workerH } = sizeRef.current;
           return [
             ...prev,
             {
               id,
               type: 'terminal',
               position: { x: spawnX, y: spawnY },
-              width: role === 'worker' ? workerW : 560,
-              height: role === 'worker' ? workerH : 340,
+              width: size.width,
+              height: size.height,
               draggable: true,
               dragHandle: '.terminal-drag-handle',
-              data: { id, title, role, startedAt },
+              data: { id, title, role, startedAt, native: Boolean(native), agentId },
             },
           ];
         });
@@ -92,21 +96,17 @@ export function ChatCliPane({
   }, [chatId, setNodes, setEdges]);
 
   const handleTidyLayout = useCallback(() => {
-    const { width: workerW, height: workerH } = sizeRef.current;
+    // Line cards up again; each card keeps the size it has now.
     setNodes((prev) => {
-      let workerIdx = 0;
+      let y = 40;
+      let workerX = 660;
+      const orch = prev.find((n) => (n.data as { role?: string } | undefined)?.role === 'orchestrator');
+      if (orch) workerX = 40 + nodeSize(orch).width + 60;
       return prev.map((n) => {
-        const role = (n.data as { role?: string } | undefined)?.role;
-        if (role === 'orchestrator') {
-          return { ...n, position: { x: 40, y: 40 }, width: 560, height: 340 };
-        }
-        const slot = workerIdx++;
-        return {
-          ...n,
-          position: { x: 660, y: 40 + slot * (workerH + 30) },
-          width: workerW,
-          height: workerH,
-        };
+        if (n === orch) return { ...n, position: { x: 40, y: 40 } };
+        const position = { x: workerX, y };
+        y += nodeSize(n).height + GAP;
+        return { ...n, position };
       });
     });
   }, [setNodes]);

@@ -9,7 +9,8 @@ import {
 } from '@xyflow/react';
 import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { CircleStop, Eraser, Maximize2, OctagonX, SquareTerminal, X } from 'lucide-react';
+import { CircleStop, Eraser, Maximize2, Square, SquareTerminal, X } from 'lucide-react';
+import type { AgentId } from '../protocol';
 import { subscribeTerminal, vscodeApi } from './terminalBus';
 import { formatClock } from './types';
 import { useNow } from './useNow';
@@ -19,7 +20,24 @@ export interface TerminalNodeData extends Record<string, unknown> {
   title: string;
   role: 'orchestrator' | 'worker';
   startedAt?: number;
+  /** A subagent running inside another CLI: there is no process here to stop. */
+  native?: boolean;
+  agentId?: AgentId;
 }
+
+/**
+ * Keys that stop the CLI's current turn without quitting it. Ctrl+C is wrong here: it quits
+ * opencode and agy, and only clears the prompt in Claude. opencode wants Esc twice
+ * ("esc again to interrupt"); in Claude a second Esc opens the rewind menu, so it gets one.
+ */
+const INTERRUPT_KEYS: Partial<Record<AgentId, string[]>> = {
+  claude: ['\x1b'],
+  agy: ['\x1b'],
+  opencode: ['\x1b', '\x1b'],
+};
+const INTERRUPT_KEY_GAP_MS = 150;
+/** How long the W × H badge stays up after a resize ends. */
+const SIZE_BADGE_LINGER_MS = 1500;
 
 export const NODE_WIDTH = 560;
 export const NODE_HEIGHT = 340;
@@ -50,6 +68,8 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
   const cancelInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [focused, setFocused] = useState(false);
+  const [showSize, setShowSize] = useState(false);
+  const sizeBadgeTimerRef = useRef<number | undefined>(undefined);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [clock, setClock] = useState(() => ({
@@ -349,9 +369,26 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
 
   const handleInterrupt = (e: React.MouseEvent) => {
     e.stopPropagation();
-    vscodeApi.postMessage({ type: 'pty:write', id: nodeData.id, data: '\x03' });
+    // With the CLI gone the card is a plain shell: Ctrl+C is the right key there.
+    const keys = running ? (INTERRUPT_KEYS[nodeData.agentId as AgentId] ?? ['\x1b']) : ['\x03'];
+    keys.forEach((data, i) => {
+      window.setTimeout(
+        () => vscodeApi.postMessage({ type: 'pty:write', id: nodeData.id, data }),
+        i * INTERRUPT_KEY_GAP_MS
+      );
+    });
     termRef.current?.focus();
   };
+
+  const onResizeStart = () => {
+    window.clearTimeout(sizeBadgeTimerRef.current);
+    setShowSize(true);
+  };
+  const onResizeEnd = () => {
+    window.clearTimeout(sizeBadgeTimerRef.current);
+    sizeBadgeTimerRef.current = window.setTimeout(() => setShowSize(false), SIZE_BADGE_LINGER_MS);
+  };
+  useEffect(() => () => window.clearTimeout(sizeBadgeTimerRef.current), []);
 
   const openCancelDialog = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -360,37 +397,42 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
     setCancelOpen(true);
   };
 
+  const isNative = Boolean(nodeData.native);
+  const interruptLabel = running
+    ? 'Stop the current turn (sends Esc; the CLI keeps running)'
+    : 'Interrupt the shell command (sends Ctrl+C)';
+
   const renderSharedActions = () => (
     <>
       <button
         type="button"
         className="ap-node-tool-btn"
-        aria-label="Clear terminal display (the process keeps running)"
-        title="Clear terminal display (the process keeps running)"
+        aria-label="Clear the screen (the process keeps running)"
+        title="Clear the screen (the process keeps running)"
         onClick={handleClear}
       >
-        <Eraser size={12} />
+        <Eraser size={13} />
       </button>
-      {isWorker ? (
+      {isNative ? null : isWorker ? (
         <button
           type="button"
           className="ap-node-tool-btn ap-node-tool-warn"
           aria-label="Cancel this worker"
-          title="Cancel this worker…"
+          title="Cancel this worker… (asks why, then tells the orchestrator)"
           disabled={!running}
           onClick={openCancelDialog}
         >
-          <CircleStop size={12} />
+          <CircleStop size={13} />
         </button>
       ) : (
         <button
           type="button"
           className="ap-node-tool-btn ap-node-tool-warn"
-          aria-label="Interrupt the orchestrator (sends Ctrl+C)"
-          title="Interrupt the orchestrator (sends Ctrl+C)"
+          aria-label={interruptLabel}
+          title={interruptLabel}
           onClick={handleInterrupt}
         >
-          <OctagonX size={12} />
+          <Square size={12} />
         </button>
       )}
     </>
@@ -407,6 +449,8 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
         minWidth={320}
         maxWidth={1400}
         className="ap-resize-line"
+        onResizeStart={onResizeStart}
+        onResizeEnd={onResizeEnd}
       />
       <NodeResizeControl
         position="bottom"
@@ -414,6 +458,8 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
         minHeight={200}
         maxHeight={900}
         className="ap-resize-line"
+        onResizeStart={onResizeStart}
+        onResizeEnd={onResizeEnd}
       />
       <NodeResizeControl
         position="bottom-right"
@@ -423,7 +469,14 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
         maxWidth={1400}
         maxHeight={900}
         className="ap-resize-handle"
+        onResizeStart={onResizeStart}
+        onResizeEnd={onResizeEnd}
       />
+      {showSize ? (
+        <div className="ap-size-badge" aria-live="polite">
+          {Math.round(width ?? NODE_WIDTH)} × {Math.round(height ?? NODE_HEIGHT)}
+        </div>
+      ) : null}
       <Handle type="target" position={Position.Left} className="ap-handle" isConnectable={false} />
       <div className="ap-titlebar terminal-drag-handle">
         <span className="ap-dot" />
@@ -435,15 +488,16 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
           {renderSharedActions()}
           <button
             type="button"
-            className="ap-node-tool-btn"
-            aria-label="Focus: open this terminal large"
-            title="Focus: open this terminal large"
+            className="ap-node-focus-btn"
+            aria-label="Focus: open this terminal full screen"
+            title="Focus: open this terminal full screen"
             onClick={(e) => {
               e.stopPropagation();
               setFocused(true);
             }}
           >
             <Maximize2 size={12} />
+            <span>Focus</span>
           </button>
         </div>
       </div>

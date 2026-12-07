@@ -333,8 +333,7 @@ function App(): React.ReactElement {
                         key={chat.id}
                         chatId={chat.id}
                         visible={chat.id === activeChat.id && chat.activeView === 'cli'}
-                        workerWidth={settingsState?.settings?.workerWidth ?? 560}
-                        workerHeight={settingsState?.settings?.workerHeight ?? 340}
+                        cardSizes={settingsState?.settings?.cardSizes}
                       />
                     ))}
                   {activeChat.activeView === 'map' ? (

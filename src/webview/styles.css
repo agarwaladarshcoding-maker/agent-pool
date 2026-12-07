@@ -2549,14 +2549,10 @@ body,
   background: var(--ag-bg-elevated);
   color: var(--ag-text);
   font: 600 12px var(--ag-font-sans);
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
 }
 
-.ap-keepawake-pill:hover {
-  background: var(--ag-bg-hover);
-  border-color: var(--ag-border-focus);
-}
 
 .ap-keepawake-controls {
   display: flex;
@@ -2597,4 +2593,57 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* Labelled Focus button on each terminal card. */
+.ap-node-focus-btn {
+  height: 21px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  margin-left: 2px;
+  border: 1px solid var(--ag-border-strong);
+  border-radius: 5px;
+  background: var(--ag-bg-elevated);
+  color: var(--ag-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ap-node-focus-btn:hover {
+  border-color: var(--ag-accent-hover);
+  background: var(--ag-bg-hover);
+}
+
+/* W × H readout while a card is being resized. */
+.ap-size-badge {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 10;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(17, 17, 25, 0.92);
+  border: 1px solid var(--ag-accent-hover);
+  color: var(--ag-text);
+  font: 11px/1.4 var(--vscode-editor-font-family, monospace);
+  pointer-events: none;
+}
+
+.ap-map-open-cli {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--ag-border-strong);
+  border-radius: 5px;
+  color: var(--ag-text-dim);
+  font-size: 11px;
+}
+
+.ap-map-card:hover .ap-map-open-cli {
+  color: var(--ag-text);
+  border-color: var(--ag-accent-hover);
 }

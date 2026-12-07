@@ -3,7 +3,13 @@ import { Activity, ArchiveRestore, RotateCcw, Trash2 } from 'lucide-react';
 import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
 import { useNow } from '../useNow';
-import { WORKER_SIZE_LIMITS, type AgentStatus, KeepAwakeState, MAX_KEEP_AWAKE_MINUTES } from '../../protocol';
+import {
+  WORKER_SIZE_LIMITS,
+  type AgentStatus,
+  type CardSize,
+  KeepAwakeState,
+  MAX_KEEP_AWAKE_MINUTES,
+} from '../../protocol';
 import type { AgentPoolSettings, ChatRecord, ProviderAuthState, SettingsState } from '../types';
 import { formatClock } from '../types';
 import { Button, Select, SettingsGroup, SettingsRow, Switch } from './primitives';
@@ -24,17 +30,19 @@ const SCALE = 0.25;
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const snap10 = (v: number) => Math.round(v / 10) * 10;
 
-/** Live-resizable 1/4-scale preview of a new worker terminal plus W/H inputs. */
-function WorkerSizeControl({
+/** Live-resizable 1/4-scale preview of a CLI's new terminal card plus W/H inputs. */
+function CardSizeControl({
+  label,
   width,
   height,
   defaults,
   onChange,
 }: {
+  label: string;
   width: number;
   height: number;
-  defaults: AgentPoolSettings;
-  onChange: (patch: Partial<AgentPoolSettings>) => void;
+  defaults: CardSize;
+  onChange: (size: CardSize) => void;
 }) {
   const [w, setW] = useState(width);
   const [h, setH] = useState(height);
@@ -45,25 +53,26 @@ function WorkerSizeControl({
   const gripRef = useRef<HTMLDivElement>(null);
 
   const commit = useCallback(
-    (key: 'workerWidth' | 'workerHeight', value: string) => {
+    (key: 'width' | 'height', value: string) => {
       const n = Math.round(Number(value));
       if (!Number.isFinite(n)) return;
-      const min = key === 'workerWidth' ? WORKER_SIZE_LIMITS.minWidth : WORKER_SIZE_LIMITS.minHeight;
-      const max = key === 'workerWidth' ? WORKER_SIZE_LIMITS.maxWidth : WORKER_SIZE_LIMITS.maxHeight;
+      const min = key === 'width' ? WORKER_SIZE_LIMITS.minWidth : WORKER_SIZE_LIMITS.minHeight;
+      const max = key === 'width' ? WORKER_SIZE_LIMITS.maxWidth : WORKER_SIZE_LIMITS.maxHeight;
       const next = clamp(n, min, max);
-      if (key === 'workerWidth') setW(next);
+      if (key === 'width') setW(next);
       else setH(next);
-      onChange({ [key]: next });
+      const { w: curW, h: curH } = liveRef.current;
+      onChange(key === 'width' ? { width: next, height: curH } : { width: curW, height: next });
     },
     [onChange]
   );
 
   const reset = useCallback(() => {
-    setW(defaults.workerWidth);
-    setH(defaults.workerHeight);
-    if (wRef.current) wRef.current.value = String(defaults.workerWidth);
-    if (hRef.current) hRef.current.value = String(defaults.workerHeight);
-    onChange({ workerWidth: defaults.workerWidth, workerHeight: defaults.workerHeight });
+    setW(defaults.width);
+    setH(defaults.height);
+    if (wRef.current) wRef.current.value = String(defaults.width);
+    if (hRef.current) hRef.current.value = String(defaults.height);
+    onChange({ width: defaults.width, height: defaults.height });
   }, [defaults, onChange]);
 
   const startResize = useCallback(
@@ -95,7 +104,7 @@ function WorkerSizeControl({
         el.removeEventListener('pointermove', onMove);
         el.removeEventListener('pointerup', onUp);
         el.removeEventListener('pointercancel', onUp);
-        onChange({ workerWidth: liveRef.current.w, workerHeight: liveRef.current.h });
+        onChange({ width: liveRef.current.w, height: liveRef.current.h });
       };
 
       el.addEventListener('pointermove', onMove);
@@ -109,11 +118,11 @@ function WorkerSizeControl({
   const previewH = Math.max(60, h * SCALE);
   const blurW = () => {
     const v = wRef.current?.value;
-    if (v) commit('workerWidth', v);
+    if (v) commit('width', v);
   };
   const blurH = () => {
     const v = hRef.current?.value;
-    if (v) commit('workerHeight', v);
+    if (v) commit('height', v);
   };
 
   return (
@@ -123,7 +132,7 @@ function WorkerSizeControl({
           <span className="ap-ws-dot" />
           <span className="ap-ws-dot" />
           <span className="ap-ws-dot" />
-          <span className="ap-ws-title">Worker terminal</span>
+          <span className="ap-ws-title">{label}</span>
         </div>
         <div className="ap-ws-body">{w} × {h}</div>
         <div
@@ -379,19 +388,27 @@ export function GeneralPage({
         />
       </SettingsGroup>
 
-      <SettingsGroup title="Worker windows">
-        <SettingsRow
-          title="Default size"
-          description="New worker terminals open at this size. Drag the corner of the preview."
-          control={
-            <WorkerSizeControl
-              width={settings.workerWidth}
-              height={settings.workerHeight}
-              defaults={state.defaults}
-              onChange={(patch) => update(patch)}
+      <SettingsGroup title="Terminal card sizes">
+        {(installed.length ? installed : (agents ?? [])).map((agent) => {
+          const size = settings.cardSizes[agent.id];
+          return (
+            <SettingsRow
+              key={agent.id}
+              title={agent.displayName}
+              description={`Every new ${agent.displayName} card opens at this size: orchestrator, worker or its own subagent. You can still resize a card on the canvas; that changes only that card.`}
+              control={
+                <CardSizeControl
+                  key={`${size.width}x${size.height}`}
+                  label={agent.displayName}
+                  width={size.width}
+                  height={size.height}
+                  defaults={state.defaults.cardSizes[agent.id]}
+                  onChange={(next) => update({ cardSizes: { ...settings.cardSizes, [agent.id]: next } })}
+                />
+              }
             />
-          }
-        />
+          );
+        })}
       </SettingsGroup>
 
       <KeepAwakeControl keepAwake={keepAwake} />

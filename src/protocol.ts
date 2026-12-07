@@ -35,9 +35,13 @@ export interface AgentPoolSettings {
   healthCheckLive: boolean;
   /** The orchestrator edits files in the open folder without asking; other folders still ask. */
   workspaceAutoEdit: boolean;
-  /** Size, in canvas pixels, a new worker terminal opens at. */
-  workerWidth: number;
-  workerHeight: number;
+  /** Size, in canvas pixels, each CLI's new terminal cards open at (orchestrator, worker or subagent). */
+  cardSizes: Record<AgentId, CardSize>;
+}
+
+export interface CardSize {
+  width: number;
+  height: number;
 }
 
 export const WORKER_SIZE_LIMITS = { minWidth: 320, maxWidth: 1400, minHeight: 200, maxHeight: 900 } as const;
@@ -226,6 +230,8 @@ export interface MapNode {
   task?: string;
   /** A subagent the orchestrator CLI started itself (no Agent Pool terminal of its own). */
   native?: boolean;
+  /** The CLI this card belongs to (for a native subagent: the CLI that started it). */
+  agentId?: AgentId;
 }
 
 /* ---------- host -> webview ---------- */

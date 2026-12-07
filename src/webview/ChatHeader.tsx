@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Coffee, Code2, Network, PanelLeft, Pencil, Pin } from 'lucide-react';
-import { vscodeApi } from './terminalBus';
 import { formatClock, sessionDisplayName, type ChatRecord, type ViewMode } from './types';
 import { MarqueeText } from './MarqueeText';
 import { useNow } from './useNow';
@@ -147,16 +146,14 @@ export function ChatHeader({
         )}
 
         {keepAwake?.endsAt != null && keepAwake.endsAt > now ? (
-          <button
-            type="button"
+          <span
             className="ap-keepawake-pill"
-            aria-label="Keeping this Mac awake — click to stop"
-            title="Keeping this Mac awake — click to stop"
-            onClick={() => vscodeApi.postMessage({ type: 'keepAwake:stop' })}
+            role="status"
+            title="Keeping this Mac awake. Stop it in Settings › General."
           >
             <Coffee size={12} />
             <span>{formatClock(keepAwake.endsAt - now)}</span>
-          </button>
+          </span>
         ) : null}
       </div>
 
