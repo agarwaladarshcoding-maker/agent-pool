@@ -8,3 +8,4 @@ out/test/**
 Screenshot*.png
 BUILD_REPORT.md
 **/*.map
+*.vsix
