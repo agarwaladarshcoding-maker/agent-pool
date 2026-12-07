@@ -2,8 +2,32 @@ import { stripAnsi } from '../strip-ansi';
 
 export type StreamFormat = 'agy-stream' | 'claude-stream' | 'tty';
 
+export type WorkerSubagentEvent =
+  | { type: 'start'; id: string; subagentType: string; task: string }
+  | { type: 'end'; id: string };
+
 function toTerminalNewlines(text: string): string {
   return text.replace(/\r?\n/g, '\r\n');
+}
+
+function cleanStreamLine(rawLine: string): string {
+  // Shell startup output can include 3-byte charset or keypad sequences that stripAnsi leaves behind.
+  const withoutExtraEsc = rawLine
+    .replace(/\x1b[()*+][0-9A-Za-z]/g, '')
+    .replace(/\x1b[=>]/g, '');
+  return stripAnsi(withoutExtraEsc).trim();
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  if (!text.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function summarizeParams(params: unknown): string {
@@ -38,6 +62,12 @@ export class WorkerStreamAdapter {
   // claude block tracking
   private currentBlockType: 'thinking' | 'tool_use' | 'text' | null = null;
   private currentToolInput = '';
+  private currentToolId = '';
+  private currentToolName = '';
+  private currentToolInitialInput: unknown = undefined;
+  private readonly seenSubagentIds = new Set<string>();
+  private readonly activeSubagentIds = new Set<string>();
+  private subagentEvents: WorkerSubagentEvent[] = [];
 
   constructor(format: StreamFormat) {
     this.format = format;
@@ -64,6 +94,7 @@ export class WorkerStreamAdapter {
 
   public flush(): string {
     if (this.format === 'tty' || !this.lineBuf.trim()) {
+      this.lineBuf = '';
       return '';
     }
     const line = this.lineBuf.replace(/\r$/, '');
@@ -80,20 +111,47 @@ export class WorkerStreamAdapter {
     return stripAnsi(rawFallback);
   }
 
-  private handleLine(rawLine: string): string {
-    const trimmed = stripAnsi(rawLine).trim();
+  /** Returns and clears any subagent lifecycle events detected since the last drain. */
+  public drainSubagentEvents(): WorkerSubagentEvent[] {
+    if (this.subagentEvents.length === 0) return [];
+    const events = this.subagentEvents;
+    this.subagentEvents = [];
+    return events;
+  }
+
+  private recordClaudeSubagentStart(id: string, rawInput: unknown): void {
+    if (!id || this.seenSubagentIds.has(id)) return;
+    this.seenSubagentIds.add(id);
+    this.activeSubagentIds.add(id);
+    const input =
+      rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+        ? (rawInput as Record<string, unknown>)
+        : {};
+    const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+    const subagentType = str(input.subagent_type) || 'subagent';
+    const task = str(input.description) || str(input.prompt) || subagentType;
+    this.subagentEvents.push({ type: 'start', id, subagentType, task });
+  }
+
+  private handleLine(rawLine: string, allowCrSplit = true): string {
+    const trimmed = cleanStreamLine(rawLine);
     if (!trimmed) return '';
-    if (!trimmed.startsWith('{')) {
-      return toTerminalNewlines(rawLine) + '\r\n';
+    const obj = parseJsonObject(trimmed);
+    if (obj) {
+      return this.formatEvent(obj);
     }
 
-    let obj: Record<string, unknown>;
-    try {
-      obj = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      return toTerminalNewlines(rawLine) + '\r\n';
+    if (allowCrSplit && rawLine.includes('\r')) {
+      const segments = rawLine.split(/\r+/);
+      if (segments.some((seg) => parseJsonObject(cleanStreamLine(seg)) !== null)) {
+        return segments.map((seg) => this.handleLine(seg, false)).join('');
+      }
     }
 
+    return toTerminalNewlines(rawLine) + '\r\n';
+  }
+
+  private formatEvent(obj: Record<string, unknown>): string {
     if (this.format === 'agy-stream') {
       return this.formatAgyEvent(obj);
     }
@@ -218,8 +276,10 @@ export class WorkerStreamAdapter {
         if (block.type === 'tool_use') {
           this.currentBlockType = 'tool_use';
           this.currentToolInput = '';
-          const name = typeof block.name === 'string' ? block.name : 'tool';
-          return `\r\n\x1b[36m▸ ${name}\x1b[0m`;
+          this.currentToolId = typeof block.id === 'string' ? block.id : '';
+          this.currentToolName = typeof block.name === 'string' ? block.name : 'tool';
+          this.currentToolInitialInput = block.input;
+          return `\r\n\x1b[36m▸ ${this.currentToolName}\x1b[0m`;
         }
         if (block.type === 'text') {
           this.currentBlockType = 'text';
@@ -248,16 +308,27 @@ export class WorkerStreamAdapter {
 
       if (evType === 'content_block_stop') {
         if (this.currentBlockType === 'tool_use') {
+          let parsedInput: unknown;
           let summary = '';
           try {
             if (this.currentToolInput.trim()) {
-              summary = summarizeParams(JSON.parse(this.currentToolInput));
+              parsedInput = JSON.parse(this.currentToolInput);
+              summary = summarizeParams(parsedInput);
             }
           } catch {
             summary = '';
           }
+          if ((this.currentToolName === 'Agent' || this.currentToolName === 'Task') && this.currentToolId) {
+            const candidate = parsedInput ?? this.currentToolInitialInput;
+            if (candidate && typeof candidate === 'object' && Object.keys(candidate as Record<string, unknown>).length > 0) {
+              this.recordClaudeSubagentStart(this.currentToolId, candidate);
+            }
+          }
           this.currentBlockType = null;
           this.currentToolInput = '';
+          this.currentToolId = '';
+          this.currentToolName = '';
+          this.currentToolInitialInput = undefined;
           return `${summary ? ` \x1b[90m${summary}\x1b[0m` : ''}\r\n`;
         }
         if (this.currentBlockType === 'thinking') {
@@ -271,10 +342,44 @@ export class WorkerStreamAdapter {
       return '';
     }
 
+    if (type === 'assistant') {
+      const msg = (obj.message ?? {}) as Record<string, unknown>;
+      if (Array.isArray(msg.content)) {
+        for (const item of msg.content) {
+          if (!item || typeof item !== 'object') continue;
+          const c = item as Record<string, unknown>;
+          if (
+            c.type === 'tool_use' &&
+            (c.name === 'Agent' || c.name === 'Task') &&
+            typeof c.id === 'string' &&
+            c.id
+          ) {
+            this.recordClaudeSubagentStart(c.id, c.input);
+          }
+        }
+      }
+      return '';
+    }
+
     if (type === 'user') {
       const msg = (obj.message ?? {}) as Record<string, unknown>;
-      if (Array.isArray(msg.content) && msg.content.some((c) => (c as Record<string, unknown>)?.type === 'tool_result')) {
-        return `\x1b[32m✓ Tool result\x1b[0m\r\n`;
+      if (Array.isArray(msg.content)) {
+        let hasToolResult = false;
+        for (const item of msg.content) {
+          if (!item || typeof item !== 'object') continue;
+          const c = item as Record<string, unknown>;
+          if (c.type === 'tool_result') {
+            hasToolResult = true;
+            const toolUseId = typeof c.tool_use_id === 'string' ? c.tool_use_id : '';
+            if (toolUseId && this.activeSubagentIds.has(toolUseId)) {
+              this.activeSubagentIds.delete(toolUseId);
+              this.subagentEvents.push({ type: 'end', id: toolUseId });
+            }
+          }
+        }
+        if (hasToolResult) {
+          return `\x1b[32m✓ Tool result\x1b[0m\r\n`;
+        }
       }
       return '';
     }

@@ -1,9 +1,18 @@
-import React from 'react';
-import { Activity, ArchiveRestore, Trash2 } from 'lucide-react';
+import React, { useCallback, useRef, useState } from 'react';
+import { Activity, ArchiveRestore, RotateCcw, Trash2 } from 'lucide-react';
 import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
-import type { AgentStatus } from '../../protocol';
+import { useNow } from '../useNow';
+import {
+  DEFAULT_CARD_SIZE,
+  WORKER_SIZE_LIMITS,
+  type AgentStatus,
+  type CardSize,
+  KeepAwakeState,
+  MAX_KEEP_AWAKE_MINUTES,
+} from '../../protocol';
 import type { AgentPoolSettings, ChatRecord, ProviderAuthState, SettingsState } from '../types';
+import { formatClock } from '../types';
 import { Button, Select, SettingsGroup, SettingsRow, Switch } from './primitives';
 
 const update = (patch: Partial<AgentPoolSettings>) => vscodeApi.postMessage({ type: 'settings:update', patch });
@@ -17,9 +26,225 @@ function formatAgo(ts: number): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
+const SCALE = 0.25;
+
+const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+const snap10 = (v: number) => Math.round(v / 10) * 10;
+
+/** Live-resizable 1/4-scale preview of a CLI's new terminal card plus W/H inputs. */
+function CardSizeControl({
+  label,
+  width,
+  height,
+  defaults,
+  onChange,
+}: {
+  label: string;
+  width: number;
+  height: number;
+  defaults: CardSize;
+  onChange: (size: CardSize) => void;
+}) {
+  const [w, setW] = useState(width);
+  const [h, setH] = useState(height);
+  const liveRef = useRef({ w, h });
+  liveRef.current = { w, h };
+  const wRef = useRef<HTMLInputElement>(null);
+  const hRef = useRef<HTMLInputElement>(null);
+  const gripRef = useRef<HTMLDivElement>(null);
+
+  const commit = useCallback(
+    (key: 'width' | 'height', value: string) => {
+      const n = Math.round(Number(value));
+      if (!Number.isFinite(n)) return;
+      const min = key === 'width' ? WORKER_SIZE_LIMITS.minWidth : WORKER_SIZE_LIMITS.minHeight;
+      const max = key === 'width' ? WORKER_SIZE_LIMITS.maxWidth : WORKER_SIZE_LIMITS.maxHeight;
+      const next = clamp(n, min, max);
+      if (key === 'width') setW(next);
+      else setH(next);
+      const { w: curW, h: curH } = liveRef.current;
+      onChange(key === 'width' ? { width: next, height: curH } : { width: curW, height: next });
+    },
+    [onChange]
+  );
+
+  const reset = useCallback(() => {
+    setW(defaults.width);
+    setH(defaults.height);
+    if (wRef.current) wRef.current.value = String(defaults.width);
+    if (hRef.current) hRef.current.value = String(defaults.height);
+    onChange({ width: defaults.width, height: defaults.height });
+  }, [defaults, onChange]);
+
+  const startResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const el = gripRef.current;
+      if (!el) return;
+      el.setPointerCapture(e.pointerId);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startW = w;
+      const startH = h;
+      const minW = WORKER_SIZE_LIMITS.minWidth;
+      const maxW = WORKER_SIZE_LIMITS.maxWidth;
+      const minH = WORKER_SIZE_LIMITS.minHeight;
+      const maxH = WORKER_SIZE_LIMITS.maxHeight;
+
+      const onMove = (ev: PointerEvent) => {
+        const nextW = clamp(snap10(startW + (ev.clientX - startX) / SCALE), minW, maxW);
+        const nextH = clamp(snap10(startH + (ev.clientY - startY) / SCALE), minH, maxH);
+        setW(nextW);
+        setH(nextH);
+        el.title = `${nextW} × ${nextH}`;
+        if (wRef.current) wRef.current.value = String(nextW);
+        if (hRef.current) hRef.current.value = String(nextH);
+      };
+
+      const onUp = () => {
+        el.releasePointerCapture(e.pointerId);
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        el.removeEventListener('pointercancel', onUp);
+        onChange({ width: liveRef.current.w, height: liveRef.current.h });
+      };
+
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+      el.addEventListener('pointercancel', onUp);
+    },
+    [w, h, onChange]
+  );
+
+  const previewW = Math.max(60, w * SCALE);
+  const previewH = Math.max(60, h * SCALE);
+  const blurW = () => {
+    const v = wRef.current?.value;
+    if (v) commit('width', v);
+  };
+  const blurH = () => {
+    const v = hRef.current?.value;
+    if (v) commit('height', v);
+  };
+
+  return (
+    <div className="ap-ws-control">
+      <div className="ap-ws-preview" style={{ width: previewW, height: previewH }}>
+        <div className="ap-ws-titlebar">
+          <span className="ap-ws-dot" />
+          <span className="ap-ws-dot" />
+          <span className="ap-ws-dot" />
+          <span className="ap-ws-title">{label}</span>
+        </div>
+        <div className="ap-ws-body">{w} × {h}</div>
+        <div
+          ref={gripRef}
+          className="ap-ws-grip"
+          title={`${w} × ${h}`}
+          onPointerDown={startResize}
+        />
+      </div>
+      <div className="ap-ws-inputs">
+        <label>
+          W{' '}
+          <input
+            ref={wRef}
+            type="number"
+            min={WORKER_SIZE_LIMITS.minWidth}
+            max={WORKER_SIZE_LIMITS.maxWidth}
+            defaultValue={w}
+            onBlur={blurW}
+            onKeyDown={(e) => e.key === 'Enter' && blurW()}
+          />
+        </label>
+        <label>
+          H{' '}
+          <input
+            ref={hRef}
+            type="number"
+            min={WORKER_SIZE_LIMITS.minHeight}
+            max={WORKER_SIZE_LIMITS.maxHeight}
+            defaultValue={h}
+            onBlur={blurH}
+            onKeyDown={(e) => e.key === 'Enter' && blurH()}
+          />
+        </label>
+        <Button variant="ghost" onClick={reset} title="Reset to defaults">
+          <RotateCcw size={12} />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /* ---------- General ---------- */
 
-export function GeneralPage({ state, agents }: { state: SettingsState | null; agents: AgentStatus[] | null }) {
+function KeepAwakeControl({ keepAwake }: { keepAwake: KeepAwakeState | null }) {
+  const [custom, setCustom] = useState('30');
+  const supported = Boolean(keepAwake?.supported);
+  const endsAt = keepAwake?.endsAt ?? null;
+  const now = useNow(Boolean(endsAt));
+  const active = supported && endsAt != null && endsAt > now;
+  const remaining = active ? Math.max(0, endsAt - now) : 0;
+
+  const presets = [30, 60, 120, 240];
+  const start = (minutes: number) => {
+    if (!supported) return;
+    const m = Math.min(MAX_KEEP_AWAKE_MINUTES, Math.max(1, Math.round(minutes)));
+    vscodeApi.postMessage({ type: 'keepAwake:start', minutes: m });
+    setCustom(String(m));
+  };
+
+  return (
+    <SettingsGroup title="Keep awake">
+      <SettingsRow
+        title="Keep this Mac awake"
+        description="Stops the Mac from sleeping (uses macOS caffeinate, no password). Turns itself off when the time is up or VS Code closes."
+        control={
+          !supported ? (
+            <span className="ap-set-muted">Only available on macOS</span>
+          ) : (
+            <div className="ap-keepawake-controls">
+              <div className="ap-keepawake-presets">
+                {presets.map((m) => (
+                  <Button key={m} onClick={() => start(m)} disabled={active}>
+                    {m === 60 ? '1h' : m === 120 ? '2h' : m === 240 ? '4h' : `${m}m`}
+                  </Button>
+                ))}
+              </div>
+              <div className="ap-keepawake-custom">
+                <input
+                  type="number"
+                  min="1"
+                  max={String(MAX_KEEP_AWAKE_MINUTES)}
+                  value={custom}
+                  onChange={(e) => setCustom(e.target.value.replace(/\D/g, ''))}
+                  disabled={active}
+                />
+                <Button onClick={() => start(Number(custom) || 30)} disabled={active || !custom}>
+                  Start
+                </Button>
+              </div>
+              {active ? (
+                <div className="ap-keepawake-active">
+                  <span>Awake for another {formatClock(remaining)}</span>
+                  <Button variant="danger" onClick={() => vscodeApi.postMessage({ type: 'keepAwake:stop' })}>
+                    Stop
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          )
+        }
+      />
+    </SettingsGroup>
+  );
+}
+
+export function GeneralPage({
+  state,
+  agents,
+  keepAwake,
+}: { state: SettingsState | null; agents: AgentStatus[] | null; keepAwake: KeepAwakeState | null }) {
   if (!state) return <div className="ap-set-empty">Loading settings…</div>;
   const { settings } = state;
   const installed = (agents ?? []).filter((a) => a.installed);
@@ -119,6 +344,22 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
         />
       </SettingsGroup>
 
+      <SettingsGroup title="Folder access">
+        <SettingsRow
+          title="Edit this folder without asking"
+          htmlFor="set-workspace-edit"
+          description="The orchestrator reads and edits files in the open folder (and the other workspace folders) directly. Folders outside the workspace still ask first. Claude Code and Antigravity; applies to new and resumed sessions."
+          control={
+            <Switch
+              id="set-workspace-edit"
+              label="Edit this folder without asking"
+              checked={settings.workspaceAutoEdit}
+              onChange={(v) => update({ workspaceAutoEdit: v })}
+            />
+          }
+        />
+      </SettingsGroup>
+
       <SettingsGroup title="Confirmations">
         <SettingsRow
           title="Delete confirmation"
@@ -147,6 +388,34 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
           }
         />
       </SettingsGroup>
+
+      <SettingsGroup title="Terminal card sizes">
+        {(installed.length ? installed : (agents ?? [])).map((agent) => {
+          // An extension host still running an older build may send settings without
+          // cardSizes (or without this CLI), so fall back instead of crashing the page.
+          const defaults = state.defaults.cardSizes?.[agent.id] ?? DEFAULT_CARD_SIZE;
+          const size = settings.cardSizes?.[agent.id] ?? defaults;
+          return (
+            <SettingsRow
+              key={agent.id}
+              title={agent.displayName}
+              description={`Every new ${agent.displayName} card opens at this size: orchestrator, worker or its own subagent. You can still resize a card on the canvas; that changes only that card.`}
+              control={
+                <CardSizeControl
+                  key={`${size.width}x${size.height}`}
+                  label={agent.displayName}
+                  width={size.width}
+                  height={size.height}
+                  defaults={defaults}
+                  onChange={(next) => update({ cardSizes: { ...(settings.cardSizes ?? {}), [agent.id]: next } as AgentPoolSettings['cardSizes'] })}
+                />
+              }
+            />
+          );
+        })}
+      </SettingsGroup>
+
+      <KeepAwakeControl keepAwake={keepAwake} />
     </>
   );
 }

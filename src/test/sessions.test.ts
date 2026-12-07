@@ -21,6 +21,27 @@ test('sessions are scoped to their folder', async () => {
   await store.upsert(session('a', '/w'));
   await store.upsert(session('b', '/other'));
   assert.deepEqual(store.listForWorkspace('/w').map((s) => s.id), ['a']);
+  // The same folder spelled another way still finds its sessions.
+  assert.deepEqual(store.listForWorkspace('/w/').map((s) => s.id), ['a']);
+  assert.deepEqual(store.listForWorkspace('/other/./').map((s) => s.id), ['b']);
+  assert.deepEqual(store.listForWorkspace('/w2').map((s) => s.id), []);
+});
+
+test('sessions from older builds move from workspace storage to global storage once', async () => {
+  const global = memento({ 'agentPool.sessions.v1': [session('keep', '/w')] });
+  const legacy = memento({ 'agentPool.sessions.v1': [session('old', '/w'), session('keep', '/stale')] });
+  const store = new SessionStore(global as never);
+  assert.equal(await store.migrateFrom(legacy as never), 1);
+  assert.deepEqual(store.listForWorkspace('/w').map((s) => s.id), ['keep', 'old']);
+  assert.equal(legacy.data.has('agentPool.sessions.v1'), false);
+  assert.equal(await store.migrateFrom(legacy as never), 0);
+});
+
+test('a corrupt stored value reads as no sessions', async () => {
+  const store = new SessionStore(memento({ 'agentPool.sessions.v1': 'oops' }) as never);
+  assert.deepEqual(store.listForWorkspace('/w'), []);
+  await store.upsert(session('a'));
+  assert.deepEqual(store.listForWorkspace('/w').map((s) => s.id), ['a']);
 });
 
 test('archive sets and clears archivedAt; delete removes', async () => {

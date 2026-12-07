@@ -10,8 +10,34 @@ export type { AgentId, AgentStatus };
 
 export interface InteractiveLaunchOptions {
   bootstrapPrompt?: string;
+  /** Path to a file with the bootstrap prompt (avoids putting long text on the command line). */
+  bootstrapPromptFile?: string;
   sessionId?: string;
   resumeSessionId?: string;
+  /** More folders the CLI may use besides its working folder (the other workspace folders). */
+  addDirs?: string[];
+  /** Let the CLI edit files inside its workspace without asking; outside it still asks. */
+  autoEdit?: boolean;
+  /** A shell command that forwards the CLI's hook events to Agent Pool (`pool hook`). */
+  hookCommand?: string;
+  /** Path to a Claude settings JSON file (avoids putting inline JSON on the command line). */
+  settingsFile?: string;
+}
+
+/** Claude Code hooks that report its own subagents (Agent tool) so the map can draw them. */
+export function claudeHookSettings(command: string): string {
+  const handler = [{ type: 'command', command, timeout: 10 }];
+  return JSON.stringify({
+    hooks: {
+      PreToolUse: [{ matcher: 'Agent|Task', hooks: handler }],
+      SubagentStart: [{ hooks: handler }],
+      SubagentStop: [{ hooks: handler }],
+    },
+  });
+}
+
+function addDirArgs(dirs?: string[]): string[] {
+  return (dirs ?? []).flatMap((d) => ['--add-dir', d]);
 }
 
 export interface AgentDefinition {
@@ -22,8 +48,10 @@ export interface AgentDefinition {
   interactiveArgs: (opts?: InteractiveLaunchOptions) => string[];
   supportsSystemPromptFlag: boolean;
   supportsExplicitSessionId: boolean;
+  /** Matches the foreground process name reported by node-pty while this CLI is active. */
+  processPattern: RegExp;
   oneShotFormat: StreamFormat;
-  /** Headless run of one task; `model` is a roster ref (see model-roster.ts). */
+  /** Headless run of one task; `model` is a roster ref (see pool/roster.ts). */
   oneShotArgs: (task: string, model?: string) => string[] | null;
 }
 
@@ -35,6 +63,7 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     versionArgs: ['--version'],
     supportsSystemPromptFlag: true,
     supportsExplicitSessionId: true,
+    processPattern: /^(claude|\d+\.\d+\.\d+.*)$/,
     interactiveArgs: (opts?: InteractiveLaunchOptions) => {
       const args: string[] = [];
       if (opts?.resumeSessionId) {
@@ -42,9 +71,19 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
       } else if (opts?.sessionId) {
         args.push('--session-id', opts.sessionId);
       }
-      if (opts?.bootstrapPrompt) {
+      if (opts?.bootstrapPromptFile) {
+        args.push('--append-system-prompt-file', opts.bootstrapPromptFile);
+      } else if (opts?.bootstrapPrompt) {
         args.push('--append-system-prompt', opts.bootstrapPrompt);
       }
+      if (opts?.autoEdit) args.push('--permission-mode', 'acceptEdits');
+      if (opts?.settingsFile) {
+        args.push('--settings', opts.settingsFile);
+      } else if (opts?.hookCommand) {
+        args.push('--settings', claudeHookSettings(opts.hookCommand));
+      }
+      // Last: --add-dir takes every following word as a folder.
+      args.push(...addDirArgs(opts?.addDirs));
       return args;
     },
     oneShotFormat: 'claude-stream',
@@ -65,8 +104,12 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
     supportsExplicitSessionId: false,
-    interactiveArgs: (opts?: InteractiveLaunchOptions) =>
-      opts?.resumeSessionId ? ['--conversation', opts.resumeSessionId] : [],
+    processPattern: /^agy$/,
+    interactiveArgs: (opts?: InteractiveLaunchOptions) => [
+      ...(opts?.resumeSessionId ? ['--conversation', opts.resumeSessionId] : []),
+      ...(opts?.autoEdit ? ['--mode', 'accept-edits'] : []),
+      ...addDirArgs(opts?.addDirs),
+    ],
     oneShotFormat: 'agy-stream',
     oneShotArgs: (task: string, model?: string) => [
       '--output-format',
@@ -83,6 +126,7 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
     supportsExplicitSessionId: false,
+    processPattern: /^opencode/,
     interactiveArgs: (opts?: InteractiveLaunchOptions) =>
       opts?.resumeSessionId ? ['--session', opts.resumeSessionId] : [],
     oneShotFormat: 'tty',
@@ -96,6 +140,7 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     // `-s` replaces Cline's whole system prompt, so the bootstrap is typed in instead.
     supportsSystemPromptFlag: false,
     supportsExplicitSessionId: false,
+    processPattern: /^(cline|node)$/,
     interactiveArgs: (opts?: InteractiveLaunchOptions) =>
       opts?.resumeSessionId ? ['--tui', '--id', opts.resumeSessionId] : ['--tui'],
     oneShotFormat: 'tty',
@@ -117,6 +162,7 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     versionArgs: ['--version'],
     supportsSystemPromptFlag: false,
     supportsExplicitSessionId: false,
+    processPattern: /^muse/,
     interactiveArgs: (opts?: InteractiveLaunchOptions) =>
       opts?.resumeSessionId ? ['resume', opts.resumeSessionId] : [],
     oneShotFormat: 'tty',

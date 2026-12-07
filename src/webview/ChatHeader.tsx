@@ -1,9 +1,13 @@
 import React, { useState } from 'react';
-import { Code2, Network, PanelLeft, Pencil, Pin } from 'lucide-react';
-import type { ChatRecord, ViewMode } from './types';
+import { Coffee, Code2, Network, PanelLeft, Pencil, Pin } from 'lucide-react';
+import { formatClock, sessionDisplayName, type ChatRecord, type ViewMode } from './types';
+import { MarqueeText } from './MarqueeText';
+import { useNow } from './useNow';
+import type { KeepAwakeState } from '../protocol';
 
 interface ChatHeaderProps {
   activeChat: ChatRecord | null;
+  keepAwake: KeepAwakeState | null;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onChangeView: (view: ViewMode) => void;
@@ -13,6 +17,7 @@ interface ChatHeaderProps {
 
 export function ChatHeader({
   activeChat,
+  keepAwake,
   sidebarOpen,
   onToggleSidebar,
   onChangeView,
@@ -23,7 +28,15 @@ export function ChatHeader({
   const [draft, setDraft] = useState('');
 
   const orch = activeChat?.mapAgents.find((a) => a.role === 'orchestrator');
-  const exited = !activeChat?.isLive || (orch && typeof orch.exitCode === 'number');
+  const exited =
+    !activeChat?.isLive ||
+    Boolean(orch && (typeof orch.exitCode === 'number' || orch.endedAt !== undefined));
+  const orchRunning = Boolean(activeChat?.isLive && orch && orch.endedAt === undefined);
+  const now = useNow(orchRunning || Boolean(keepAwake?.endsAt));
+  const clock = orch
+    ? formatClock((orch.endedAt ?? now) - (orch.runningSince ?? orch.startedAt))
+    : '';
+  const displayTitle = activeChat ? sessionDisplayName(activeChat) : '';
   const workerCount = activeChat
     ? activeChat.mapAgents.filter((a) => a.role === 'worker').length
     : 0;
@@ -69,17 +82,25 @@ export function ChatHeader({
                 }}
               />
             ) : (
-              <span
+              <MarqueeText
+                text={displayTitle}
                 className="ap-header-chat-title"
                 title="Double-click to rename session"
                 onDoubleClick={() => {
                   setDraft(activeChat.title);
                   setEditing(true);
                 }}
-              >
-                {activeChat.title}
-              </span>
+              />
             )}
+
+            {orch ? (
+              <span
+                className={`ap-header-clock ${orchRunning ? '' : 'ap-header-clock-stopped'}`}
+                title={orchRunning ? 'Elapsed time' : 'Stopped'}
+              >
+                {clock}
+              </span>
+            ) : null}
 
             <button
               type="button"
@@ -123,6 +144,17 @@ export function ChatHeader({
         ) : (
           <span className="ap-brand-name">Agent Pool</span>
         )}
+
+        {keepAwake?.endsAt != null && keepAwake.endsAt > now ? (
+          <span
+            className="ap-keepawake-pill"
+            role="status"
+            title="Keeping this Mac awake. Stop it in Settings › General."
+          >
+            <Coffee size={12} />
+            <span>{formatClock(keepAwake.endsAt - now)}</span>
+          </span>
+        ) : null}
       </div>
 
       {activeChat ? (

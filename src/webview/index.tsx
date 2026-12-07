@@ -6,7 +6,7 @@ import { ChatHeader } from './ChatHeader';
 import { ChatsSidebar } from './ChatsSidebar';
 import { MapView } from './MapView';
 import { NewChatForm } from './NewChatForm';
-import type { AgentStatus, HostToWebview } from '../protocol';
+import type { AgentStatus, HostToWebview, KeepAwakeState } from '../protocol';
 import { SettingsModal } from './settings/SettingsModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
@@ -23,6 +23,7 @@ function App(): React.ReactElement {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const [providers, setProviders] = useState<ProviderAuthState[] | null>(null);
+  const [keepAwake, setKeepAwake] = useState<KeepAwakeState | null>(null);
   const chatCounterRef = useRef(0);
 
   const removeChatLocally = useCallback((chatId: string) => {
@@ -74,6 +75,10 @@ function App(): React.ReactElement {
         setShowSettings(false);
         setShowNewChatModal(true);
         vscodeApi.postMessage({ type: 'agents:refresh' });
+      } else if (msg.type === 'session:title') {
+        setChats((prev) =>
+          prev.map((chat) => (chat.id === msg.chatId ? { ...chat, title: msg.title } : chat))
+        );
       } else if (msg.type === 'session:cliId') {
         setChats((prev) =>
           prev.map((chat) =>
@@ -85,7 +90,17 @@ function App(): React.ReactElement {
       } else if (msg.type === 'providers:state') {
         setProviders(msg.providers);
       } else if (msg.type === 'settings:state') {
-        setSettingsState({ settings: msg.settings, defaults: msg.defaults });
+        // Fill gaps from the defaults: a host still running an older build may omit newer keys.
+        setSettingsState({
+          settings: {
+            ...msg.defaults,
+            ...msg.settings,
+            cardSizes: { ...msg.defaults?.cardSizes, ...msg.settings?.cardSizes },
+          },
+          defaults: msg.defaults,
+        });
+      } else if (msg.type === 'keepAwake:state') {
+        setKeepAwake(msg.state);
       } else if (msg.type === 'chat:deleted') {
         removeChatLocally(msg.chatId);
       } else if (msg.type === 'chat:archived') {
@@ -102,6 +117,7 @@ function App(): React.ReactElement {
         }
       } else if (msg.type === 'node:add') {
         const { id, title, role, parentId, startedAt, task } = msg.node;
+        const at = startedAt ?? Date.now();
         setChats((prev) =>
           prev.map((chat) =>
             chat.id !== msg.chatId
@@ -116,13 +132,35 @@ function App(): React.ReactElement {
                       title,
                       role,
                       parentId,
-                      startedAt: startedAt ?? Date.now(),
+                      startedAt: at,
+                      runningSince: at,
                       task,
                     },
                   ],
                 }
           )
         );
+      } else if (msg.type === 'node:state') {
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id !== msg.chatId
+              ? chat
+              : {
+                  ...chat,
+                  mapAgents: chat.mapAgents.map((a) =>
+                    a.id !== msg.id
+                      ? a
+                      : {
+                          ...a,
+                          runningSince: msg.running ? msg.at : (a.runningSince ?? a.startedAt),
+                          endedAt: msg.running ? undefined : msg.at,
+                          exitCode: msg.running ? undefined : (msg.exitCode ?? a.exitCode),
+                        }
+                  ),
+                }
+          )
+        );
+        dispatchPtyEvent(msg);
       } else if (msg.type === 'node:remove') {
         clearTerminalBuffer(msg.id);
         setChats((prev) =>
@@ -147,7 +185,9 @@ function App(): React.ReactElement {
               : {
                   ...chat,
                   mapAgents: chat.mapAgents.map((a) =>
-                    a.id === msg.id ? { ...a, exitCode: msg.exitCode } : a
+                    a.id === msg.id
+                      ? { ...a, exitCode: msg.exitCode, endedAt: a.endedAt ?? Date.now() }
+                      : a
                   ),
                 }
           )
@@ -160,6 +200,7 @@ function App(): React.ReactElement {
 
     window.addEventListener('message', onMessage);
     vscodeApi.postMessage({ type: 'webview:ready' });
+    vscodeApi.postMessage({ type: 'keepAwake:get' });
     return () => window.removeEventListener('message', onMessage);
   }, []);
 
@@ -178,10 +219,8 @@ function App(): React.ReactElement {
   ) => {
     const num = ++chatCounterRef.current;
     const chatId = `chat-${Date.now()}-${num}`;
-    const agentInfo = agents?.find((a) => a.id === orchestratorId);
-    const fallbackName = agentInfo?.displayName ?? orchestratorId;
-    const title = deriveSessionTitle(initialPrompt, fallbackName);
     const createdAt = Date.now();
+    const title = deriveSessionTitle(initialPrompt, workspaceName, createdAt);
 
     const newChat: ChatRecord = {
       id: chatId,
@@ -284,6 +323,7 @@ function App(): React.ReactElement {
           <div className="ap-pane-card">
             <ChatHeader
               activeChat={activeChat}
+              keepAwake={keepAwake}
               sidebarOpen={sidebarOpen}
               onToggleSidebar={() => setSidebarOpen((v) => !v)}
               onChangeView={(view) => activeChat && setChatViewMode(activeChat.id, view)}
@@ -301,6 +341,7 @@ function App(): React.ReactElement {
                         key={chat.id}
                         chatId={chat.id}
                         visible={chat.id === activeChat.id && chat.activeView === 'cli'}
+                        cardSizes={settingsState?.settings?.cardSizes}
                       />
                     ))}
                   {activeChat.activeView === 'map' ? (
@@ -308,6 +349,17 @@ function App(): React.ReactElement {
                       <MapView
                         agents={activeChat.mapAgents}
                         completedWorkers={activeChat.completedWorkers}
+                        onOpenAgent={(id) => {
+                          if (!activeChatId) return;
+                          setChatViewMode(activeChatId, 'cli');
+                          setTimeout(() => {
+                            window.dispatchEvent(
+                              new CustomEvent('ap:focusNode', {
+                                detail: { chatId: activeChatId, id },
+                              })
+                            );
+                          }, 80);
+                        }}
                       />
                     </div>
                   ) : null}
@@ -352,6 +404,7 @@ function App(): React.ReactElement {
         <ErrorBoundary label="Settings">
           <SettingsModal
             state={settingsState}
+            keepAwake={keepAwake}
             agents={agents}
             providers={providers}
             chats={chats}

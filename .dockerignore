@@ -1,0 +1,12 @@
+.git
+node_modules
+out
+dist
+*.vsix
+Screenshot*.png
+codemap
+.claude
+.vscode
+.DS_Store
+*.log
+.env

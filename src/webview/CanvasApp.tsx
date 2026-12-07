@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   ReactFlow,
   Background,
@@ -24,6 +24,23 @@ interface CanvasProps {
   onNodesChange: OnNodesChange;
   onEdgesChange: OnEdgesChange;
   onTidyLayout: () => void;
+  chatId?: string;
+}
+
+function FocusNodeListener({ chatId }: { chatId?: string }): React.ReactElement | null {
+  const { fitView, getNode } = useReactFlow();
+  useEffect(() => {
+    const onFocusNode = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { chatId?: string; id: string } | undefined;
+      if (!chatId || !detail || detail.chatId !== chatId) return;
+      if (!getNode(detail.id)) return;
+      fitView({ nodes: [{ id: detail.id }], padding: 0.15, duration: 250, maxZoom: 1 });
+      window.dispatchEvent(new CustomEvent('ap:focusTerminal', { detail: { id: detail.id } }));
+    };
+    window.addEventListener('ap:focusNode', onFocusNode);
+    return () => window.removeEventListener('ap:focusNode', onFocusNode);
+  }, [chatId, fitView, getNode]);
+  return null;
 }
 
 function CanvasToolbar({ onTidyLayout }: { onTidyLayout: () => void }): React.ReactElement {
@@ -62,6 +79,7 @@ export function CanvasApp({
   onNodesChange,
   onEdgesChange,
   onTidyLayout,
+  chatId,
 }: CanvasProps): React.ReactElement {
   return (
     <div className="ap-canvas-wrap">
@@ -82,6 +100,7 @@ export function CanvasApp({
         <Background gap={22} size={1} color="#222233" />
         <Controls showInteractive={false} />
         <CanvasToolbar onTidyLayout={onTidyLayout} />
+        <FocusNodeListener chatId={chatId} />
       </ReactFlow>
     </div>
   );

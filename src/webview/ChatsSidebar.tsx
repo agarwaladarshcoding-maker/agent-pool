@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Folder, MoreHorizontal, Pencil, Pin, Plus, Search, Settings, Trash2 } from 'lucide-react';
-import type { ChatRecord } from './types';
+import { formatClock, sessionDisplayName, type ChatRecord } from './types';
+import { MarqueeText } from './MarqueeText';
+import { useNow } from './useNow';
 
 interface ChatsSidebarProps {
   workspaceName: string;
@@ -38,12 +40,12 @@ export function ChatsSidebar({
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
-  const [now, setNow] = useState(() => Date.now());
+  const [ageNow, setAgeNow] = useState(() => Date.now());
   const [menu, setMenu] = useState<{ chatId: string; top: number; left: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30000);
+    const timer = setInterval(() => setAgeNow(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
 
@@ -63,6 +65,12 @@ export function ChatsSidebar({
       return b.createdAt - a.createdAt;
     });
   }, [chats, workspaceName, query]);
+
+  const anyOrchestratorRunning = visibleChats.some((chat) => {
+    const orch = chat.mapAgents.find((a) => a.role === 'orchestrator');
+    return Boolean(chat.isLive && orch && orch.endedAt === undefined);
+  });
+  const clockNow = useNow(anyOrchestratorRunning);
 
   const commitRename = (chatId: string) => {
     const trimmed = draftTitle.trim();
@@ -124,9 +132,15 @@ export function ChatsSidebar({
           visibleChats.map((chat) => {
             const isActive = chat.id === activeChatId;
             const orch = chat.mapAgents.find((a) => a.role === 'orchestrator');
-            const exited = !chat.isLive || (orch && typeof orch.exitCode === 'number');
+            const exited =
+              !chat.isLive ||
+              Boolean(orch && (typeof orch.exitCode === 'number' || orch.endedAt !== undefined));
             const workers = chat.mapAgents.filter((a) => a.role === 'worker').length;
             const isEditing = editingId === chat.id;
+            const displayTitle = sessionDisplayName(chat);
+            const clock = orch
+              ? formatClock((orch.endedAt ?? clockNow) - (orch.runningSince ?? orch.startedAt))
+              : '';
 
             return (
               <div
@@ -172,19 +186,29 @@ export function ChatsSidebar({
                     />
                   ) : (
                     <div className="ap-chat-item-title-row">
-                      <span className="ap-chat-item-title">{chat.title}</span>
+                      <MarqueeText
+                        text={displayTitle}
+                        hoverOn="row"
+                        className="ap-chat-item-title"
+                      />
                       {chat.pinned ? <Pin size={11} className="ap-pinned-icon" /> : null}
                     </div>
                   )}
                   <div className="ap-chat-item-sub">
                     <span>{orch?.title ?? chat.orchestratorId}</span>
+                    {orch ? (
+                      <>
+                        <span>·</span>
+                        <span className="ap-chat-clock">{clock}</span>
+                      </>
+                    ) : null}
                     <span>·</span>
                     <span>
                       {!chat.isLive
-                        ? `saved · ${formatAge(chat.createdAt, now)}`
+                        ? `saved · ${formatAge(chat.createdAt, ageNow)}`
                         : workers > 0
                           ? `${workers} running`
-                          : formatAge(chat.createdAt, now)}
+                          : formatAge(chat.createdAt, ageNow)}
                     </span>
                   </div>
                 </div>

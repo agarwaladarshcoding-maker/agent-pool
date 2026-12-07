@@ -17,6 +17,7 @@ export interface SpawnPtyOptions {
 type HelperEvent =
   | { type: 'ready' }
   | { type: 'data'; id: string; data: string }
+  | { type: 'process'; id: string; name: string }
   | { type: 'exit'; id: string; exitCode: number; signal?: number }
   | { type: 'error'; id?: string; message: string };
 
@@ -59,7 +60,10 @@ export class PtyManager extends EventEmitter {
 
   constructor(extensionPath: string) {
     super();
-    this.helperScriptPath = path.join(extensionPath, 'out', 'pty', 'pty-helper.js');
+    const adjacent = path.join(__dirname, 'pty-helper.js');
+    this.helperScriptPath = fs.existsSync(adjacent)
+      ? adjacent
+      : path.join(extensionPath, 'out', 'pty', 'pty-helper.js');
   }
 
   private ensureStarted(): Promise<void> {
@@ -85,6 +89,8 @@ export class PtyManager extends EventEmitter {
         }
         if (msg.type === 'data') {
           this.emit('data', msg.id, msg.data);
+        } else if (msg.type === 'process') {
+          this.emit('process', msg.id, msg.name);
         } else if (msg.type === 'exit') {
           this.live.delete(msg.id);
           this.emit('exit', msg.id, msg.exitCode, msg.signal);
