@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Folder, Pencil, Pin, Plus, Search, X } from 'lucide-react';
+import { Folder, Pencil, Pin, Plus, Search, Settings, X } from 'lucide-react';
 import type { ChatRecord } from './types';
 
 interface ChatsSidebarProps {
@@ -11,6 +11,7 @@ interface ChatsSidebarProps {
   onRenameChat: (chatId: string, title: string) => void;
   onTogglePinChat: (chatId: string) => void;
   onCloseChat: (chatId: string) => void;
+  onOpenSettings: () => void;
 }
 
 function formatAge(createdAt: number, now: number): string {
@@ -31,6 +32,7 @@ export function ChatsSidebar({
   onRenameChat,
   onTogglePinChat,
   onCloseChat,
+  onOpenSettings,
 }: ChatsSidebarProps): React.ReactElement {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -73,6 +75,15 @@ export function ChatsSidebar({
         <button type="button" className="ap-new-session-row" onClick={onNewSession}>
           <Plus size={14} />
           <span>New Session</span>
+        </button>
+        <button
+          type="button"
+          className="ap-sidebar-settings-btn"
+          onClick={onOpenSettings}
+          aria-label="Open settings"
+          title="Settings"
+        >
+          <Settings size={14} />
         </button>
       </div>
 

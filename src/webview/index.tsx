@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Plus } from 'lucide-react';
 import { ChatCliPane } from './ChatCliPane';
@@ -6,8 +6,10 @@ import { ChatHeader } from './ChatHeader';
 import { ChatsSidebar } from './ChatsSidebar';
 import { MapView } from './MapView';
 import { NewChatForm, type AgentStatus } from './NewChatForm';
+import { SettingsPage } from './SettingsPage';
+import { ErrorBoundary } from './ErrorBoundary';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
-import { deriveSessionTitle, type ChatRecord, type ViewMode } from './types';
+import { deriveSessionTitle, type ChatRecord, type ViewMode, type Account } from './types';
 import './styles.css';
 
 interface HydratedSessionPayload {
@@ -31,6 +33,7 @@ type WebviewInbound =
     }
   | { type: 'ui:openNewChat' }
   | { type: 'session:cliId'; chatId: string; cliSessionId: string }
+  | { type: 'accounts:list'; accounts: Account[] }
   | {
       type: 'node:add';
       chatId: string;
@@ -56,6 +59,8 @@ function App(): React.ReactElement {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const chatCounterRef = useRef(0);
 
   useEffect(() => {
@@ -94,6 +99,7 @@ function App(): React.ReactElement {
           return [...prev, ...hydrated];
         });
       } else if (msg.type === 'ui:openNewChat') {
+        setShowSettings(false);
         setShowNewChatModal(true);
         vscodeApi.postMessage({ type: 'agents:refresh' });
       } else if (msg.type === 'session:cliId') {
@@ -104,6 +110,8 @@ function App(): React.ReactElement {
               : chat
           )
         );
+      } else if (msg.type === 'accounts:list') {
+        setAccounts(msg.accounts);
       } else if (msg.type === 'node:add') {
         const { id, title, role, parentId, startedAt, task } = msg.node;
         setChats((prev) =>
@@ -167,7 +175,10 @@ function App(): React.ReactElement {
     return () => window.removeEventListener('message', onMessage);
   }, []);
 
+  const closeSettings = useCallback(() => setShowSettings(false), []);
+
   const openNewSessionPopup = () => {
+    setShowSettings(false);
     setShowNewChatModal(true);
     vscodeApi.postMessage({ type: 'agents:refresh' });
   };
@@ -285,6 +296,7 @@ function App(): React.ReactElement {
             onRenameChat={handleRenameChat}
             onTogglePinChat={handleTogglePinChat}
             onCloseChat={handleCloseChat}
+            onOpenSettings={() => setShowSettings(true)}
           />
         ) : null}
 
@@ -350,6 +362,19 @@ function App(): React.ReactElement {
               />
             </div>
           ) : null}
+
+          {showSettings ? (
+            <div className="ap-modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
+              <ErrorBoundary label="Settings">
+                <SettingsPage
+                  accounts={accounts}
+                  agents={agents}
+                  onRefreshAgents={() => vscodeApi.postMessage({ type: 'agents:refresh' })}
+                  onClose={closeSettings}
+                />
+              </ErrorBoundary>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -360,4 +385,8 @@ const rootEl = document.getElementById('root');
 if (!rootEl) {
   throw new Error('Missing #root element');
 }
-createRoot(rootEl).render(<App />);
+createRoot(rootEl).render(
+  <ErrorBoundary label="Agent Pool">
+    <App />
+  </ErrorBoundary>
+);
