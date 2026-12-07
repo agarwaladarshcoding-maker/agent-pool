@@ -45,6 +45,8 @@ export interface CardSize {
 }
 
 export const WORKER_SIZE_LIMITS = { minWidth: 320, maxWidth: 1400, minHeight: 200, maxHeight: 900 } as const;
+/** Size a terminal card opens at when no per-CLI size is saved. */
+export const DEFAULT_CARD_SIZE = Object.freeze({ width: 560, height: 340 });
 
 /** Keep-awake (macOS caffeinate) state; endsAt is null when off. */
 export interface KeepAwakeState {

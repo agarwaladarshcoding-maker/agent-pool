@@ -76,7 +76,9 @@
     "typecheck": "tsc -p ./ --noEmit && tsc -p tsconfig.webview.json",
     "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
     "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
-    "package": "npm run compile && vsce package --skip-license"
+    "package": "npm run compile && vsce package --skip-license",
+    "docker:test": "docker build --target test .",
+    "docker:package": "docker build --target vsix --output type=local,dest=dist ."
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

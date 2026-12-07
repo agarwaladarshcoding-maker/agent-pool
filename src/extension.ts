@@ -20,7 +20,13 @@ const keepAwakes = new Set<KeepAwake>();
 
 export function activate(context: vscode.ExtensionContext): void {
   let currentPanel: vscode.WebviewPanel | null = null;
-  const sessionStore = new SessionStore(context.workspaceState);
+  const sessionStore = new SessionStore(context.globalState);
+  // Each folder still lists only its own sessions (see listForWorkspace); this only moves
+  // sessions older builds kept in this window's workspace storage.
+  const sessionsReady = sessionStore.migrateFrom(context.workspaceState).catch((err) => {
+    console.error('[Agent Pool] session migration failed', err);
+    return 0;
+  });
   const settingsStore = new SettingsStore(context.globalState);
   const keepAwake = new KeepAwake();
   keepAwakes.add(keepAwake);
@@ -182,6 +188,7 @@ export function activate(context: vscode.ExtensionContext): void {
           post({ type: 'keepAwake:state', state: keepAwake.state() });
           post({ type: 'providers:state', providers: providerAuth.list() });
           void providerAuth.probeAll();
+          await sessionsReady;
           const saved = sessionStore.listForWorkspace(cwd);
           watcher.refreshSaved(
             saved.map((s) => ({

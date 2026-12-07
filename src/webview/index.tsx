@@ -90,7 +90,15 @@ function App(): React.ReactElement {
       } else if (msg.type === 'providers:state') {
         setProviders(msg.providers);
       } else if (msg.type === 'settings:state') {
-        setSettingsState({ settings: msg.settings, defaults: msg.defaults });
+        // Fill gaps from the defaults: a host still running an older build may omit newer keys.
+        setSettingsState({
+          settings: {
+            ...msg.defaults,
+            ...msg.settings,
+            cardSizes: { ...msg.defaults?.cardSizes, ...msg.settings?.cardSizes },
+          },
+          defaults: msg.defaults,
+        });
       } else if (msg.type === 'keepAwake:state') {
         setKeepAwake(msg.state);
       } else if (msg.type === 'chat:deleted') {

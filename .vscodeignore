@@ -11,3 +11,4 @@ BUILD_REPORT.md
 *.vsix
 codemap/**
 .claude/**
+node_modules/node-pty/build/**

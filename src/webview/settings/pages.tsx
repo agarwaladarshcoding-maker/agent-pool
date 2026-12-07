@@ -4,6 +4,7 @@ import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
 import { useNow } from '../useNow';
 import {
+  DEFAULT_CARD_SIZE,
   WORKER_SIZE_LIMITS,
   type AgentStatus,
   type CardSize,
@@ -390,7 +391,10 @@ export function GeneralPage({
 
       <SettingsGroup title="Terminal card sizes">
         {(installed.length ? installed : (agents ?? [])).map((agent) => {
-          const size = settings.cardSizes[agent.id];
+          // An extension host still running an older build may send settings without
+          // cardSizes (or without this CLI), so fall back instead of crashing the page.
+          const defaults = state.defaults.cardSizes?.[agent.id] ?? DEFAULT_CARD_SIZE;
+          const size = settings.cardSizes?.[agent.id] ?? defaults;
           return (
             <SettingsRow
               key={agent.id}
@@ -402,8 +406,8 @@ export function GeneralPage({
                   label={agent.displayName}
                   width={size.width}
                   height={size.height}
-                  defaults={state.defaults.cardSizes[agent.id]}
-                  onChange={(next) => update({ cardSizes: { ...settings.cardSizes, [agent.id]: next } })}
+                  defaults={defaults}
+                  onChange={(next) => update({ cardSizes: { ...(settings.cardSizes ?? {}), [agent.id]: next } as AgentPoolSettings['cardSizes'] })}
                 />
               }
             />

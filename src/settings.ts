@@ -1,6 +1,7 @@
 import type * as vscode from 'vscode';
 import {
   AGENT_IDS,
+  DEFAULT_CARD_SIZE,
   HEALTH_CHECK_MINUTES,
   WORKER_SIZE_LIMITS,
   isAgentId,
@@ -25,7 +26,7 @@ export const DEFAULT_SETTINGS: Readonly<AgentPoolSettings> = Object.freeze({
   healthCheckLive: false,
   workspaceAutoEdit: true,
   cardSizes: Object.freeze(
-    Object.fromEntries(AGENT_IDS.map((id) => [id, Object.freeze({ width: 560, height: 340 })]))
+    Object.fromEntries(AGENT_IDS.map((id) => [id, DEFAULT_CARD_SIZE]))
   ) as Record<AgentId, CardSize>,
 });
 
