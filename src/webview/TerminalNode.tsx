@@ -6,10 +6,12 @@ import {
   ResizeControlVariant,
   type NodeProps,
 } from '@xyflow/react';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Eraser, SquareTerminal, OctagonX } from 'lucide-react';
 import { subscribeTerminal, vscodeApi } from './terminalBus';
+import { formatClock } from './types';
+import { useNow } from './useNow';
 
 export interface TerminalNodeData extends Record<string, unknown> {
   id: string;
@@ -21,37 +23,50 @@ export interface TerminalNodeData extends Record<string, unknown> {
 export const NODE_WIDTH = 560;
 export const NODE_HEIGHT = 340;
 
-function formatElapsed(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+const URL_PATTERN = /https?:\/\/[^\s"'<>`]+/gi;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]$/;
+/** VS Code may fire its own native paste event shortly after Cmd+V, so keep ignoring it for a while. */
+const PASTE_SUPPRESS_MS = 400;
+
+function readCssVar(names: string[]): string {
+  const styles = getComputedStyle(document.documentElement);
+  for (const name of names) {
+    const value = styles.getPropertyValue(name).trim();
+    if (value) return value;
+  }
+  return '';
 }
 
 export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
   const nodeData = data as TerminalNodeData;
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const [elapsed, setElapsed] = useState('00:00');
-
-  useEffect(() => {
-    const start = nodeData.startedAt ?? Date.now();
-    setElapsed(formatElapsed(Date.now() - start));
-    const timer = setInterval(() => {
-      setElapsed(formatElapsed(Date.now() - start));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [nodeData.startedAt]);
+  const [clock, setClock] = useState(() => ({
+    runningSince: nodeData.startedAt ?? Date.now(),
+    endedAt: undefined as number | undefined,
+  }));
+  const running = clock.endedAt === undefined;
+  const now = useNow(running);
+  const elapsed = formatClock((clock.endedAt ?? now) - clock.runningSince);
 
   useEffect(() => {
     const container = bodyRef.current;
     if (!container) return;
 
+    const fontFamily =
+      readCssVar(['--vscode-terminal-font-family', '--vscode-editor-font-family']) ||
+      'Menlo, Monaco, "Courier New", monospace';
+    const fontSize =
+      Number.parseFloat(
+        readCssVar(['--vscode-terminal-font-size', '--vscode-editor-font-size'])
+      ) || 12;
+
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 12,
+      fontSize,
       lineHeight: 1.25,
-      fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+      fontFamily,
+      scrollback: 10000,
       theme: {
         background: '#111119',
         foreground: '#ececf1',
@@ -76,33 +91,151 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
       vscodeApi.postMessage({ type: 'pty:write', id: nodeData.id, data: chunk });
     });
 
-    const unsub = subscribeTerminal(nodeData.id, {
-      onData: (chunk) => term.write(chunk),
-      onExit: (exitCode) => {
-        term.write(`\r\n\x1b[90m[Process exited with code ${exitCode}]\x1b[0m\r\n`);
+    const linkDisp = term.registerLinkProvider({
+      provideLinks: (lineNumber, callback) => {
+        const line = term.buffer.active.getLine(lineNumber - 1);
+        if (!line) {
+          callback(undefined);
+          return;
+        }
+        const text = line.translateToString(true);
+        const links: ILink[] = [];
+        URL_PATTERN.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = URL_PATTERN.exec(text))) {
+          let url = match[0];
+          while (TRAILING_URL_PUNCTUATION.test(url)) url = url.slice(0, -1);
+          if (url.length <= 'https://'.length) continue;
+          const start = match.index;
+          links.push({
+            range: {
+              start: { x: start + 1, y: lineNumber },
+              end: { x: start + url.length, y: lineNumber },
+            },
+            text: url,
+            activate: (_event, linkText) => {
+              vscodeApi.postMessage({ type: 'ui:openUrl', url: linkText });
+            },
+          });
+        }
+        callback(links.length ? links : undefined);
       },
     });
 
-    const resizeObserver = new ResizeObserver(() => {
-      if (container.clientWidth === 0 || container.clientHeight === 0) return;
-      try {
-        fitAddon.fit();
-        vscodeApi.postMessage({
-          type: 'pty:resize',
-          id: nodeData.id,
-          cols: term.cols,
-          rows: term.rows,
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    let suppressNativePaste = false;
+    let suppressedUntil = 0;
+
+    const copySelection = () => {
+      const selection = term.getSelection();
+      if (!selection || !navigator.clipboard) return;
+      void navigator.clipboard.writeText(selection).catch(() => {});
+    };
+
+    const pasteFromClipboard = () => {
+      if (!navigator.clipboard) return;
+      suppressNativePaste = true;
+      navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (text) term.paste(text);
+          suppressNativePaste = false;
+          // VS Code's own paste event can arrive after the read resolves: keep ignoring it briefly.
+          suppressedUntil = Date.now() + PASTE_SUPPRESS_MS;
+        })
+        .catch(() => {
+          // Clipboard permission denied: let the user use the terminal's own paste.
+          suppressNativePaste = false;
         });
-      } catch {
-        // ignore fit during teardown
+    };
+
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true;
+      const key = event.key.toLowerCase();
+      const copyCombo =
+        (isMac && event.metaKey && !event.shiftKey && key === 'c') ||
+        (event.ctrlKey && event.shiftKey && key === 'c');
+      const pasteCombo =
+        (isMac && event.metaKey && !event.shiftKey && key === 'v') ||
+        (event.ctrlKey && event.shiftKey && key === 'v');
+
+      if (copyCombo) {
+        copySelection();
+        return false;
       }
+
+      // Ctrl+C copies only when there is a selection; otherwise xterm sends \x03.
+      if (!isMac && event.ctrlKey && !event.shiftKey && key === 'c' && term.hasSelection()) {
+        copySelection();
+        return false;
+      }
+
+      if (pasteCombo) {
+        event.preventDefault();
+        pasteFromClipboard();
+        return false;
+      }
+
+      return true;
+    });
+
+    // Stop the browser's native paste from reaching xterm while we paste via the Clipboard API.
+    const onPaste = (event: ClipboardEvent) => {
+      if (!suppressNativePaste && Date.now() > suppressedUntil) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    container.addEventListener('paste', onPaste, true);
+
+    const unsub = subscribeTerminal(nodeData.id, {
+      onData: (chunk) => term.write(chunk),
+      onExit: (exitCode) => {
+        setClock((prev) => (prev.endedAt === undefined ? { ...prev, endedAt: Date.now() } : prev));
+        term.write(`\r\n\x1b[90m[Process exited with code ${exitCode}]\x1b[0m\r\n`);
+      },
+      onState: (state) => {
+        setClock((prev) =>
+          state.running
+            ? { runningSince: state.at, endedAt: undefined }
+            : { ...prev, endedAt: state.at }
+        );
+      },
+    });
+
+    let resizeFrame = 0;
+    let lastCols = term.cols;
+    let lastRows = term.rows;
+    const resizeObserver = new ResizeObserver(() => {
+      if (resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        if (container.clientWidth === 0 || container.clientHeight === 0) return;
+        try {
+          fitAddon.fit();
+          if (term.cols !== lastCols || term.rows !== lastRows) {
+            lastCols = term.cols;
+            lastRows = term.rows;
+            vscodeApi.postMessage({
+              type: 'pty:resize',
+              id: nodeData.id,
+              cols: term.cols,
+              rows: term.rows,
+            });
+          }
+        } catch {
+          // ignore fit during teardown
+        }
+      });
     });
     resizeObserver.observe(container);
 
     return () => {
       resizeObserver.disconnect();
+      if (resizeFrame) cancelAnimationFrame(resizeFrame);
+      container.removeEventListener('paste', onPaste, true);
       unsub();
       dataDisp.dispose();
+      linkDisp.dispose();
       term.dispose();
       termRef.current = null;
     };
@@ -155,7 +288,7 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
         <span className="ap-dot" />
         <SquareTerminal size={13} className="ap-title-icon" />
         <span className="ap-title">{nodeData.title}</span>
-        <span className="ap-node-timer">{elapsed}</span>
+        <span className={`ap-node-timer ${running ? '' : 'ap-node-timer-stopped'}`}>{elapsed}</span>
         <span className="ap-badge">{nodeData.role}</span>
         <div className="ap-titlebar-actions nodrag">
           <button

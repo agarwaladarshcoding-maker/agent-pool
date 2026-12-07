@@ -22,6 +22,8 @@ export type SpawnHandler = (req: SpawnRequest) => Promise<SpawnResponse>;
 export interface InfoHandlers {
   models(agent?: string, filter?: string): string;
   skill(): string;
+  /** A hook event from the orchestrator CLI (`pool hook`, JSON on stdin), e.g. a subagent starting. */
+  hook?(payload: unknown, parentId: string): void;
 }
 
 /** A task is passed as one argument, so this is generous; it only stops runaway input. */
@@ -68,6 +70,13 @@ export class PoolServer {
           if (parsed.op === 'models') {
             const agent = parsed.agent ? String(parsed.agent) : undefined;
             response = { ok: true, output: info.models(agent, parsed.filter ? String(parsed.filter) : undefined), exitCode: 0 };
+          } else if (parsed.op === 'hook') {
+            try {
+              info.hook?.((parsed as { payload?: unknown }).payload, String(parsed.parentId ?? ''));
+            } catch (err) {
+              console.error('[Agent Pool] hook event failed', err);
+            }
+            response = { ok: true, exitCode: 0 };
           } else if (parsed.op === 'skill') {
             response = { ok: true, output: info.skill(), exitCode: 0 };
           } else if (!parsed.agent || !parsed.task || !parsed.parentId) {
@@ -104,6 +113,28 @@ export class PoolServer {
 const net = require('net');
 
 const args = process.argv.slice(2);
+
+// \`pool hook\`: a CLI hook passes its event as JSON on stdin. It must never fail or slow the CLI.
+if (args[0] === 'hook') {
+  const sock = process.env.POOL_SOCKET;
+  if (!sock) process.exit(0);
+  setTimeout(() => process.exit(0), 3000).unref();
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('error', () => process.exit(0));
+  process.stdin.on('data', (c) => { input += c; });
+  process.stdin.on('end', () => {
+    let payload = null;
+    try { payload = JSON.parse(input); } catch { process.exit(0); }
+    const c = net.createConnection(sock, () => {
+      c.write(JSON.stringify({ op: 'hook', payload, parentId: process.env.POOL_NODE_ID || '' }) + '\\n');
+    });
+    c.on('data', () => process.exit(0));
+    c.on('error', () => process.exit(0));
+    c.on('close', () => process.exit(0));
+  });
+  return;
+}
 const isModels = args[0] === 'models';
 const isSkill = args[0] === 'skill';
 const isInfo = isModels || isSkill;

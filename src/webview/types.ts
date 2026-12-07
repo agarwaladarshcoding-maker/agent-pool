@@ -23,14 +23,74 @@ export interface ChatRecord {
   completedWorkers: number;
 }
 
-export function deriveSessionTitle(prompt: string, fallbackName: string): string {
+/** Short CLI names shown at the end of a session name. */
+export const CLI_SHORT_NAMES: Record<AgentId, string> = {
+  claude: 'Claude',
+  agy: 'Antigravity',
+  opencode: 'OpenCode',
+  cline: 'Cline',
+  muse: 'Muse',
+};
+
+/** Elapsed clock: 0:42, 12:05, 1:02:33. */
+export function formatClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
+}
+
+/** The name of a session with no prompt: "<folder> · <h:mm AM/PM>". */
+export function fallbackSessionName(workspaceName: string, createdAt: number): string {
+  const date = new Date(createdAt);
+  const hours = date.getHours();
+  const hour12 = hours % 12 || 12;
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const meridiem = hours < 12 ? 'AM' : 'PM';
+  return `${workspaceName} · ${hour12}:${minutes} ${meridiem}`;
+}
+
+const LEGACY_AGENT_SESSION =
+  /^(?:claude(?: code)?|antigravity(?: cli)?|opencode|cline|muse|agy)\s+session$/i;
+
+/** The bare title: legacy "<Agent> session" names become the folder/time fallback. */
+export function sessionTitle(session: {
+  title: string;
+  workspaceName: string;
+  createdAt: number;
+}): string {
+  const title = session.title.trim();
+  if (!title || LEGACY_AGENT_SESSION.test(title)) {
+    return fallbackSessionName(session.workspaceName, session.createdAt);
+  }
+  return title;
+}
+
+/** "<title> · <CLI>", the CLI name always at the end. */
+export function sessionDisplayName(session: {
+  title: string;
+  workspaceName: string;
+  createdAt: number;
+  orchestratorId: AgentId;
+}): string {
+  const cli = CLI_SHORT_NAMES[session.orchestratorId] ?? session.orchestratorId;
+  return `${sessionTitle(session)} · ${cli}`;
+}
+
+export function deriveSessionTitle(
+  prompt: string,
+  workspaceName: string,
+  createdAt: number
+): string {
   const cleaned = prompt
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^(please|can you|could you|help me|i want you to)\s+/i, '');
 
   if (!cleaned) {
-    return `${fallbackName} session`;
+    return fallbackSessionName(workspaceName, createdAt);
   }
 
   const firstSentence = cleaned.split(/[.!?\n]/)[0]?.trim() || cleaned;
@@ -46,4 +106,3 @@ export interface SettingsState {
   settings: AgentPoolSettings;
   defaults: AgentPoolSettings;
 }
-

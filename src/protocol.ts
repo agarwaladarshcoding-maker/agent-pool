@@ -33,6 +33,8 @@ export interface AgentPoolSettings {
   healthCheckMinutes: HealthCheckMinutes;
   /** Scheduled checks also send each CLI a tiny live request (uses a little quota). */
   healthCheckLive: boolean;
+  /** The orchestrator edits files in the open folder without asking; other folders still ask. */
+  workspaceAutoEdit: boolean;
 }
 
 export const HEALTH_CHECK_MINUTES = [0, 5, 10, 30, 60] as const;
@@ -207,6 +209,8 @@ export interface MapNode {
   parentId?: string;
   startedAt: number;
   task?: string;
+  /** A subagent the orchestrator CLI started itself (no Agent Pool terminal of its own). */
+  native?: boolean;
 }
 
 /* ---------- host -> webview ---------- */
@@ -216,6 +220,13 @@ export type ChatSessionEvent =
   | { type: 'node:remove'; chatId: string; id: string }
   | { type: 'pty:data'; chatId: string; id: string; data: string }
   | { type: 'pty:exit'; chatId: string; id: string; exitCode: number }
+  /**
+   * An agent CLI started (running: true) or ended (running: false) inside a terminal that stays
+   * open as a shell. Clocks restart from zero at `at` when running, and freeze at `at` when not.
+   */
+  | { type: 'node:state'; chatId: string; id: string; running: boolean; at: number; exitCode?: number }
+  /** A better automatic name for a session (sent only while the user hasn't renamed it). */
+  | { type: 'session:title'; chatId: string; title: string }
   | { type: 'session:cliId'; chatId: string; cliSessionId: string };
 
 export type HostToWebview =
@@ -262,7 +273,9 @@ export type WebviewToHost =
   | { type: 'provider:cancel'; id: AgentId }
   | { type: 'provider:submitCode'; id: AgentId; code: string }
   | { type: 'provider:openUrl'; id: AgentId }
-  | { type: 'provider:copy'; id: AgentId; what: 'url' | 'code' };
+  | { type: 'provider:copy'; id: AgentId; what: 'url' | 'code' }
+  /** Open an http(s) link clicked in a terminal, in the user's browser. */
+  | { type: 'ui:openUrl'; url: string };
 
 const MAX_ID = 200;
 const MAX_TITLE = 500;
@@ -335,6 +348,8 @@ export function parseWebviewMessage(raw: unknown): WebviewToHost | null {
       return isAgentId(m.id) && str(m.code, 4096) && m.code.trim()
         ? { type: 'provider:submitCode', id: m.id, code: m.code.trim() }
         : null;
+    case 'ui:openUrl':
+      return str(m.url, 4096) && /^https?:\/\//i.test(m.url) ? { type: 'ui:openUrl', url: m.url } : null;
     case 'provider:copy':
       return isAgentId(m.id) && (m.what === 'url' || m.what === 'code')
         ? { type: 'provider:copy', id: m.id, what: m.what }

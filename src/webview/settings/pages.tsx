@@ -119,6 +119,22 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
         />
       </SettingsGroup>
 
+      <SettingsGroup title="Folder access">
+        <SettingsRow
+          title="Edit this folder without asking"
+          htmlFor="set-workspace-edit"
+          description="The orchestrator reads and edits files in the open folder (and the other workspace folders) directly. Folders outside the workspace still ask first. Claude Code and Antigravity; applies to new and resumed sessions."
+          control={
+            <Switch
+              id="set-workspace-edit"
+              label="Edit this folder without asking"
+              checked={settings.workspaceAutoEdit}
+              onChange={(v) => update({ workspaceAutoEdit: v })}
+            />
+          }
+        />
+      </SettingsGroup>
+
       <SettingsGroup title="Confirmations">
         <SettingsRow
           title="Delete confirmation"

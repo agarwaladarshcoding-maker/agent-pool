@@ -2216,3 +2216,76 @@ body,
   font-weight: 600;
   color: var(--ag-text);
 }
+
+/* ---------- clocks and hovering marquee ---------- */
+
+.ap-marquee {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.ap-marquee-inner {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+/* While sliding, the inner span must be free to be wider than the clip. */
+.ap-marquee-left,
+.ap-marquee-right {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.ap-marquee-left {
+  transform: translateX(calc(-1 * var(--ap-marquee-distance, 0px)));
+  transition: transform var(--ap-marquee-duration, 0ms) linear 1s;
+}
+
+.ap-marquee-right {
+  transform: translateX(0);
+  transition: transform var(--ap-marquee-duration, 0ms) linear 1s;
+}
+
+.ap-chat-item-title-row .ap-marquee {
+  flex: 1;
+}
+
+.ap-header-clock {
+  font-family: var(--ag-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ag-text-muted);
+  background: var(--ag-bg-shell);
+  border: 1px solid var(--ag-border);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ap-header-clock-stopped {
+  color: var(--ag-text-dim);
+}
+
+.ap-chat-clock {
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-node-timer-stopped {
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-marquee-inner {
+    transform: none !important;
+    transition: none !important;
+  }
+}

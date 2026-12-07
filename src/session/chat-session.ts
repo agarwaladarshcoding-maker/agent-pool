@@ -1,15 +1,27 @@
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { EventEmitter } from 'events';
 import {
   AGENTS,
   type AgentDefinition,
   type AgentId,
   buildAugmentedPath,
+  claudeHookSettings,
   listRecentCliSessionIds,
   resolveAgentBinary,
 } from '../agents';
 import { PoolServer, type SpawnRequest, type SpawnResponse } from '../pool/server';
+import { writeOpencodePlugin } from '../pool/opencode-plugin';
 import { PtyManager } from '../pty/pty-manager';
+import {
+  abbreviateTask,
+  buildOrchestratorShellCommand,
+  buildWorkerShellCommand,
+  ExitMarkerFilter,
+  formatDisplayCommand,
+  resolvePosixShell,
+} from '../pty/shell-command';
 import { WorkerStreamAdapter } from './stream-formatter';
 import { stripAnsi } from '../strip-ansi';
 
@@ -19,11 +31,22 @@ import { buildRoster, listModels, resolveModel } from '../pool/roster';
 import { skillBody } from '../pool/skill';
 
 
+const BOOTSTRAP_VISIBLE_CHAR_THRESHOLD = 40;
+const BOOTSTRAP_QUIET_MS = 1200;
+const BOOTSTRAP_CAP_MS = 8000;
+const BOOTSTRAP_SAFETY_MS = 20_000;
+
+function countVisibleChars(data: string): number {
+  const clean = stripAnsi(data).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+  return clean.replace(/\s+/g, '').length;
+}
+
 interface ActiveWorker {
   agent: AgentId;
   model?: string;
   output: string;
   streamAdapter: WorkerStreamAdapter;
+  subagentKeys: Set<string>;
   resolve: (res: SpawnResponse) => void;
 }
 
@@ -43,6 +66,14 @@ export class ChatSession extends EventEmitter {
   private readonly providers: () => ProviderAuthState[];
   private readonly onWorkerExit?: (agent: AgentId, model: string | undefined, exitCode: number, output: string) => string | undefined;
 
+  private readonly extraDirs: string[];
+  private readonly autoEdit: boolean;
+  /** Subagents the orchestrator CLI started itself, by the CLI's own agent id -> map node id. */
+  private readonly nativeAgents = new Map<string, string>();
+  /** Task descriptions seen just before a native subagent starts, oldest first. */
+  private readonly pendingNativeTasks: string[] = [];
+  private nativeCounter = 0;
+
   private readonly activeWorkers = new Map<string, ActiveWorker>();
   private readonly nodePositions = new Map<string, { x: number; y: number }>();
   private baselineCliSessionIds = new Set<string>();
@@ -52,9 +83,18 @@ export class ChatSession extends EventEmitter {
   private bootstrapSent = false;
   private initialPromptSent = false;
   private bootstrapTimer: NodeJS.Timeout | null = null;
+  private bootstrapSafetyTimer: NodeJS.Timeout | null = null;
+  private bootstrapCapTimer: NodeJS.Timeout | null = null;
+  private initialPromptTimer: NodeJS.Timeout | null = null;
+  private sendLineTimer: NodeJS.Timeout | null = null;
   private discoverTimer: NodeJS.Timeout | null = null;
   private discoverAttempts = 0;
   private orchOutputBuf = '';
+  private orchVisibleChars = 0;
+  private bootstrapThresholdReached = false;
+  private readonly orchMarkerFilter = new ExitMarkerFilter();
+  private orchestratorState: 'starting' | 'running' | 'idle' = 'starting';
+  private orchestratorRunCount = 0;
   private disposed = false;
 
   constructor(opts: {
@@ -63,6 +103,10 @@ export class ChatSession extends EventEmitter {
     orchestratorId: AgentId;
     allowedWorkers: AgentId[];
     cwd: string;
+    /** Other workspace folders the orchestrator may use. */
+    extraDirs?: string[];
+    /** Edit files in the workspace without asking (outside it the CLI still asks). */
+    autoEdit?: boolean;
     initialPrompt?: string;
     cliSessionId?: string;
     isResume?: boolean;
@@ -79,6 +123,8 @@ export class ChatSession extends EventEmitter {
     this.orchestratorId = opts.orchestratorId;
     this.allowedWorkers = new Set(opts.allowedWorkers);
     this.cwd = opts.cwd;
+    this.extraDirs = (opts.extraDirs ?? []).filter((d) => d && d !== opts.cwd);
+    this.autoEdit = opts.autoEdit ?? false;
     this.initialPrompt = opts.initialPrompt?.trim() || undefined;
     this.isResume = Boolean(opts.isResume && opts.cliSessionId);
     this.agentRegistry = opts.agentRegistry ?? AGENTS;
@@ -100,9 +146,11 @@ export class ChatSession extends EventEmitter {
           : `Agent "${agent}" is not allowed in this session.`;
       },
       skill: () => `${skillBody()}\n\n## The pool now\n\n${this.pool()}`,
+      hook: (payload, parentId) => this.handleHook(payload, parentId),
     });
 
     this.ptyManager.on('data', this.onPtyData);
+    this.ptyManager.on('process', this.onPtyProcess);
     this.ptyManager.on('exit', this.onPtyExit);
   }
 
@@ -115,6 +163,7 @@ export class ChatSession extends EventEmitter {
         : 'none';
 
     return (
+      this.folderNote() +
       `You can delegate a task by running \`pool spawn <agent> "<task>"\` in the shell. ` +
       `ONLY the following agents are allowed in this session: ${allowedList}. ` +
       `The command blocks until the worker finishes and prints the result to stdout. ` +
@@ -124,6 +173,25 @@ export class ChatSession extends EventEmitter {
       (this.allowedWorkers.size
         ? ` Before your first pool spawn, follow your pool-dispatch skill (if you don't have it, run \`pool skill\`) and run \`pool models\` for the live model pool.`
         : '')
+    );
+  }
+
+  /** Tells the orchestrator which folders it works in, and where the code map is, if there is one. */
+  private folderNote(): string {
+    const dirs = [this.cwd, ...this.extraDirs];
+    const map = dirs
+      .map((d) => path.join(d, 'codemap', 'AGENTS.md'))
+      .find((f) => {
+        try {
+          return fs.statSync(f).isFile();
+        } catch {
+          return false;
+        }
+      });
+    return (
+      `Your workspace is ${dirs.map((d) => `"${d}"`).join(', ')}: work there directly. ` +
+      `For any folder outside it, ask the user before reading or changing it. ` +
+      (map ? `To understand this codebase fast, read "${map}" first (an index of every file, symbol and doc), and point subagents to it. ` : '')
     );
   }
 
@@ -178,31 +246,87 @@ export class ChatSession extends EventEmitter {
       const existing = await listRecentCliSessionIds(this.orchestratorId, this.cwd);
       this.baselineCliSessionIds = new Set(existing);
     }
+    if (this.disposed) return;
 
     const bootstrap = this.getBootstrapMessage();
+    const hookCommand = `"${path.join(this.poolServer.tempDir, 'pool')}" hook`;
+
+    let promptFile: string | undefined;
+    let settingsFile: string | undefined;
+    if (orch.id === 'claude') {
+      if (orch.supportsSystemPromptFlag) {
+        promptFile = path.join(this.poolServer.tempDir, 'claude-system-prompt.txt');
+        fs.writeFileSync(promptFile, bootstrap, { mode: 0o600 });
+      }
+      settingsFile = path.join(this.poolServer.tempDir, 'claude-settings.json');
+      fs.writeFileSync(settingsFile, claudeHookSettings(hookCommand), { mode: 0o600 });
+    }
+
     const args = orch.interactiveArgs({
       bootstrapPrompt: orch.supportsSystemPromptFlag ? bootstrap : undefined,
+      bootstrapPromptFile: promptFile,
       sessionId: !this.isResume ? this.cliSessionId : undefined,
       resumeSessionId: this.isResume ? this.cliSessionId : undefined,
+      addDirs: this.extraDirs,
+      autoEdit: this.autoEdit,
+      hookCommand,
+      settingsFile,
     });
     const bin = resolveAgentBinary(orch.binary);
+    const env: Record<string, string> = {
+      PATH: buildAugmentedPath([this.poolServer.tempDir]),
+      POOL_SOCKET: this.poolServer.socketPath,
+      POOL_NODE_ID: this.orchestratorNodeId,
+    };
+    if (orch.id === 'opencode') {
+      writeOpencodePlugin(this.poolServer.tempDir);
+      env.OPENCODE_CONFIG_DIR = path.join(this.poolServer.tempDir, 'opencode');
+    }
 
-    await this.ptyManager.spawn({
-      id: this.orchestratorNodeId,
-      file: bin,
-      args,
-      cwd: this.cwd,
-      env: {
-        PATH: buildAugmentedPath([this.poolServer.tempDir]),
-        POOL_SOCKET: this.poolServer.socketPath,
-        POOL_NODE_ID: this.orchestratorNodeId,
-      },
-      cols: cols || 76,
-      rows: rows || 18,
-    });
+    if (process.platform === 'win32') {
+      await this.ptyManager.spawn({
+        id: this.orchestratorNodeId,
+        file: bin,
+        args,
+        cwd: this.cwd,
+        env,
+        cols: cols || 76,
+        rows: rows || 18,
+      });
 
-    if (!orch.supportsSystemPromptFlag && !this.bootstrapSent) {
-      this.scheduleBootstrap(2800);
+      if (!orch.supportsSystemPromptFlag && !this.bootstrapSent) {
+        this.scheduleBootstrap(2800);
+      }
+    } else {
+      const visibleArgs = orch.interactiveArgs({
+        sessionId: !this.isResume ? this.cliSessionId : undefined,
+        resumeSessionId: this.isResume ? this.cliSessionId : undefined,
+        addDirs: this.extraDirs,
+        autoEdit: this.autoEdit,
+      });
+      const launch = buildOrchestratorShellCommand({
+        shell: resolvePosixShell(),
+        bin,
+        args,
+        displayBin: orch.binary,
+        displayArgs: visibleArgs,
+        poolDir: this.poolServer.tempDir,
+      });
+
+      await this.ptyManager.spawn({
+        id: this.orchestratorNodeId,
+        file: launch.file,
+        args: launch.args,
+        cwd: this.cwd,
+        env,
+        cols: cols || 76,
+        rows: rows || 18,
+      });
+    }
+
+    if (this.disposed) {
+      this.ptyManager.kill(this.orchestratorNodeId);
+      return;
     }
 
     if (!this.cliSessionId && !orch.supportsExplicitSessionId) {
@@ -241,46 +365,313 @@ export class ChatSession extends EventEmitter {
     }, delayMs);
   }
 
+  private clearBootstrapTimers(): void {
+    if (this.bootstrapTimer) {
+      clearTimeout(this.bootstrapTimer);
+      this.bootstrapTimer = null;
+    }
+    if (this.bootstrapSafetyTimer) {
+      clearTimeout(this.bootstrapSafetyTimer);
+      this.bootstrapSafetyTimer = null;
+    }
+    if (this.bootstrapCapTimer) {
+      clearTimeout(this.bootstrapCapTimer);
+      this.bootstrapCapTimer = null;
+    }
+  }
+
+  private clearInitialTimers(): void {
+    this.clearBootstrapTimers();
+    if (this.initialPromptTimer) {
+      clearTimeout(this.initialPromptTimer);
+      this.initialPromptTimer = null;
+    }
+    if (this.sendLineTimer) {
+      clearTimeout(this.sendLineTimer);
+      this.sendLineTimer = null;
+    }
+  }
+
+  private isCliForeground(): boolean {
+    return process.platform === 'win32' || this.orchestratorState === 'running';
+  }
+
   private sendLine(text: string): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.isCliForeground()) return;
     this.ptyManager.write(this.orchestratorNodeId, text);
-    setTimeout(() => {
-      if (!this.disposed) {
+    if (this.sendLineTimer) {
+      clearTimeout(this.sendLineTimer);
+    }
+    this.sendLineTimer = setTimeout(() => {
+      this.sendLineTimer = null;
+      if (!this.disposed && this.isCliForeground()) {
         this.ptyManager.write(this.orchestratorNodeId, '\r');
       }
     }, 120);
   }
 
+  private sendBootstrap(): void {
+    this.clearBootstrapTimers();
+    if (this.bootstrapSent || this.disposed || !this.isCliForeground()) return;
+    this.bootstrapSent = true;
+    const bootstrap = this.getBootstrapMessage();
+    const text = this.initialPrompt
+      ? `${bootstrap} — Now handle this user request: ${this.initialPrompt}`
+      : bootstrap;
+    this.initialPromptSent = Boolean(this.initialPrompt);
+    this.sendLine(text);
+  }
+
   private scheduleBootstrap(delayMs: number): void {
-    if (this.bootstrapSent || this.disposed) return;
+    if (this.bootstrapSent || this.disposed || !this.isCliForeground()) return;
     if (this.bootstrapTimer) {
       clearTimeout(this.bootstrapTimer);
     }
     this.bootstrapTimer = setTimeout(() => {
-      if (this.bootstrapSent || this.disposed) return;
-      this.bootstrapSent = true;
-      const bootstrap = this.getBootstrapMessage();
-      const text = this.initialPrompt
-        ? `${bootstrap} — Now handle this user request: ${this.initialPrompt}`
-        : bootstrap;
-      this.initialPromptSent = Boolean(this.initialPrompt);
-      this.sendLine(text);
+      this.bootstrapTimer = null;
+      this.sendBootstrap();
     }, delayMs);
   }
 
   private maybeSendSystemPromptInitialTurn(): void {
-    if (!this.initialPrompt || this.initialPromptSent || this.disposed) return;
+    if (!this.initialPrompt || this.initialPromptSent || this.disposed || !this.isCliForeground()) return;
     const clean = stripAnsi(this.orchOutputBuf);
-    if (/trust\s*this\s*folder/i.test(clean) && !clean.includes('shortcuts') && !clean.includes('ClaudeCode')) {
+    // The main screen's banner ("Claude Code v2.1.337"; older builds: "shortcuts", "Welcome").
+    const ready = /Claude\s*Code\s*v?\d/.test(clean) || clean.includes('shortcuts') || clean.includes('Welcome');
+    if (/trust\s*this\s*folder/i.test(clean) && !ready) {
       return;
     }
-    if (clean.includes('shortcuts') || clean.includes('Welcome') || clean.includes('ClaudeCode')) {
+    if (ready) {
       this.initialPromptSent = true;
       const promptText = this.initialPrompt;
-      setTimeout(() => {
+      this.initialPromptTimer = setTimeout(() => {
+        this.initialPromptTimer = null;
         this.sendLine(promptText);
       }, 900);
     }
+  }
+
+  private addNativeNode(opts: {
+    key: string;
+    title: string;
+    task: string;
+    parentId: string;
+    ownerName: string;
+    kind: string;
+  }): boolean {
+    if (this.nativeAgents.has(opts.key)) return false;
+    const nodeId = `${this.chatId}:native-${++this.nativeCounter}`;
+    this.nativeAgents.set(opts.key, nodeId);
+
+    const parent = this.nodePositions.has(opts.parentId) ? opts.parentId : this.orchestratorNodeId;
+    const parentPos = this.nodePositions.get(parent) ?? { x: 40, y: 40 };
+    const slot = this.activeWorkerSlots++;
+    const pos = { x: parentPos.x + 620, y: parentPos.y + slot * 370 };
+    this.nodePositions.set(nodeId, pos);
+
+    this.emit('ui', {
+      type: 'node:add',
+      chatId: this.chatId,
+      node: {
+        id: nodeId,
+        title: opts.title,
+        role: 'worker',
+        x: pos.x,
+        y: pos.y,
+        parentId: parent,
+        startedAt: Date.now(),
+        task: opts.task,
+        native: true,
+      },
+    } satisfies ChatSessionEvent);
+
+    const terminalOwner =
+      parent === this.orchestratorNodeId || !this.activeWorkers.has(parent)
+        ? "the orchestrator's terminal"
+        : `${opts.ownerName}'s terminal`;
+
+    this.emit('ui', {
+      type: 'pty:data',
+      chatId: this.chatId,
+      id: nodeId,
+      data: `\x1b[36m${opts.ownerName} started its own ${opts.kind} subagent.\x1b[0m\r\n${opts.task.replace(/\n/g, '\r\n')}\r\n\r\n\x1b[2mIt runs inside ${opts.ownerName}; its progress shows in ${terminalOwner}.\x1b[0m\r\n`,
+    } satisfies ChatSessionEvent);
+
+    return true;
+  }
+
+  private removeNativeNode(key: string): void {
+    const nodeId = this.nativeAgents.get(key);
+    if (!nodeId) return;
+    this.nativeAgents.delete(key);
+    this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
+    this.nodePositions.delete(nodeId);
+    this.emit('ui', { type: 'node:remove', chatId: this.chatId, id: nodeId } satisfies ChatSessionEvent);
+  }
+
+  /**
+   * Hook events from the orchestrator CLI (Claude Code, Antigravity, OpenCode) that report its
+   * own subagents so they appear as native child cards on the map and canvas.
+   */
+  private handleHook(payload: unknown, parentId: string): void {
+    if (this.disposed || !payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+    const p = payload as Record<string, unknown>;
+    const orch = this.agentRegistry[this.orchestratorId]?.displayName ?? 'Orchestrator';
+
+    if (p.source === 'opencode' || p.hookEventName === 'OpenCodeTaskStart' || p.hookEventName === 'OpenCodeTaskEnd') {
+      this.handleOpencodeHook(p, parentId, orch);
+      return;
+    }
+
+    if (typeof p.hookEventName === 'string' && ('toolCall' in p || typeof p.conversationId === 'string')) {
+      this.handleAgyHook(p, parentId, orch);
+      return;
+    }
+
+    this.handleClaudeHook(p, parentId, orch);
+  }
+
+  private handleOpencodeHook(p: Record<string, unknown>, parentId: string, orch: string): void {
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    const event = str(p.hookEventName);
+    const callId = str(p.callID);
+    if (!callId) return;
+    const key = `oc:${callId}`;
+
+    if (event === 'OpenCodeTaskStart') {
+      const subagentType = str(p.subagentType).trim() || 'task';
+      const desc = str(p.description).trim();
+      const promptText = str(p.prompt).trim();
+      const task =
+        desc && promptText
+          ? desc === promptText
+            ? desc
+            : `${desc}\n${promptText}`
+          : desc || promptText || subagentType;
+      this.addNativeNode({
+        key,
+        title: `${orch} subagent · ${subagentType}`,
+        task,
+        parentId,
+        ownerName: orch,
+        kind: subagentType,
+      });
+      return;
+    }
+
+    if (event === 'OpenCodeTaskEnd') {
+      this.removeNativeNode(key);
+    }
+  }
+
+  private handleAgyHook(p: Record<string, unknown>, parentId: string, orch: string): void {
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    const event = str(p.hookEventName);
+
+    if (event === 'PostToolUse') {
+      const toolCall = p.toolCall && typeof p.toolCall === 'object' ? (p.toolCall as Record<string, unknown>) : null;
+      if (!toolCall || str(toolCall.name) !== 'invoke_subagent') return;
+      const err = p.error;
+      const hasError = typeof err === 'string' ? err.trim().length > 0 : Boolean(err);
+      if (hasError) return;
+
+      const match = /"conversationId"\s*:\s*"([0-9a-f-]{36})"/i.exec(str(p.result));
+      if (!match) return;
+      const childConvId = match[1];
+
+      const args = toolCall.args && typeof toolCall.args === 'object' ? (toolCall.args as Record<string, unknown>) : {};
+      const roleOrType = str(args.Role).trim() || str(args.TypeName).trim() || 'subagent';
+      const task = str(args.Prompt) || roleOrType;
+
+      const callerConvId = str(p.conversationId);
+      const callerNodeId = callerConvId ? this.nativeAgents.get(callerConvId) : undefined;
+      const resolvedParent = callerNodeId && this.nodePositions.has(callerNodeId) ? callerNodeId : parentId;
+
+      this.addNativeNode({
+        key: childConvId,
+        title: `${orch} subagent · ${roleOrType}`,
+        task,
+        parentId: resolvedParent,
+        ownerName: orch,
+        kind: roleOrType,
+      });
+      return;
+    }
+
+    if (event === 'Stop') {
+      const convId = str(p.conversationId);
+      const rootId = str(p.rootConversationId);
+      if (p.fullyIdle === true && convId && convId !== rootId && this.nativeAgents.has(convId)) {
+        this.removeNativeNode(convId);
+      }
+    }
+  }
+
+  private handleClaudeHook(p: Record<string, unknown>, parentId: string, orch: string): void {
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    const event = str(p.hook_event_name);
+
+    if (event === 'PreToolUse') {
+      const input = (p.tool_input && typeof p.tool_input === 'object' ? p.tool_input : {}) as Record<string, unknown>;
+      const task = str(input.description) || str(input.prompt);
+      if (task) this.pendingNativeTasks.push(task.slice(0, 500));
+      if (this.pendingNativeTasks.length > 20) this.pendingNativeTasks.shift();
+      return;
+    }
+
+    if (event === 'SubagentStart') {
+      const agentId = str(p.agent_id);
+      if (!agentId) return;
+      const type = str(p.agent_type) || 'subagent';
+      const task = this.pendingNativeTasks.shift() ?? type;
+      this.addNativeNode({
+        key: agentId,
+        title: `${orch} subagent · ${type}`,
+        task,
+        parentId,
+        ownerName: orch,
+        kind: type,
+      });
+      return;
+    }
+
+    if (event === 'SubagentStop') {
+      const agentId = str(p.agent_id);
+      if (agentId) this.removeNativeNode(agentId);
+    }
+  }
+
+  private handleWorkerSubagents(workerId: string, worker: ActiveWorker): void {
+    const events = worker.streamAdapter.drainSubagentEvents();
+    if (events.length === 0) return;
+    const ownerName = this.agentRegistry[worker.agent]?.displayName ?? worker.agent;
+    for (const ev of events) {
+      const key = `${workerId}:${ev.id}`;
+      if (ev.type === 'start') {
+        if (
+          this.addNativeNode({
+            key,
+            title: `${ownerName} subagent · ${ev.subagentType}`,
+            task: ev.task,
+            parentId: workerId,
+            ownerName,
+            kind: ev.subagentType,
+          })
+        ) {
+          worker.subagentKeys.add(key);
+        }
+      } else {
+        worker.subagentKeys.delete(key);
+        this.removeNativeNode(key);
+      }
+    }
+  }
+
+  private clearWorkerSubagents(worker: ActiveWorker): void {
+    for (const key of [...worker.subagentKeys]) {
+      this.removeNativeNode(key);
+    }
+    worker.subagentKeys.clear();
   }
 
   private async handleSpawnRequest(req: SpawnRequest): Promise<SpawnResponse> {
@@ -349,16 +740,41 @@ export class ChatSession extends EventEmitter {
       },
     } satisfies ChatSessionEvent);
 
+    const shortTask = abbreviateTask(req.task);
+    const displayArgs = agentDef.oneShotArgs(shortTask, model) ?? oneShotArgs;
+    const visibleCmd = `$ ${formatDisplayCommand(agentDef.binary, displayArgs)}`;
+    this.emit('ui', {
+      type: 'pty:data',
+      chatId: this.chatId,
+      id: workerId,
+      data: `\x1b[90m${visibleCmd}\x1b[0m\r\n`,
+    } satisfies ChatSessionEvent);
+
     return new Promise<SpawnResponse>((resolve) => {
       const streamAdapter = new WorkerStreamAdapter(agentDef.oneShotFormat);
-      this.activeWorkers.set(workerId, { agent: agentId, model, output: '', streamAdapter, resolve });
+      this.activeWorkers.set(workerId, {
+        agent: agentId,
+        model,
+        output: '',
+        streamAdapter,
+        subagentKeys: new Set(),
+        resolve,
+      });
 
       const bin = resolveAgentBinary(agentDef.binary);
+      const spawnOpts =
+        process.platform === 'win32'
+          ? { file: bin, args: oneShotArgs }
+          : buildWorkerShellCommand({
+              shell: resolvePosixShell(),
+              bin,
+              args: oneShotArgs,
+            });
       this.ptyManager
         .spawn({
           id: workerId,
-          file: bin,
-          args: oneShotArgs,
+          file: spawnOpts.file,
+          args: spawnOpts.args,
           cwd: this.cwd,
           env: {
             PATH: buildAugmentedPath(),
@@ -384,19 +800,140 @@ export class ChatSession extends EventEmitter {
     });
   }
 
+  private readyForBootstrap(): boolean {
+    const orch = this.agentRegistry[this.orchestratorId];
+    if (!orch || !this.isCliForeground()) return false;
+    if (process.platform !== 'win32' && this.orchestratorRunCount !== 1) return false;
+    if (orch.supportsSystemPromptFlag) {
+      if (this.initialPrompt && !this.initialPromptSent) {
+        this.maybeSendSystemPromptInitialTurn();
+      }
+      return false;
+    }
+    return !this.bootstrapSent;
+  }
+
+  private triggerInitialInput(bootstrapDelayMs: number): void {
+    if (this.readyForBootstrap()) {
+      this.scheduleBootstrap(bootstrapDelayMs);
+    }
+  }
+
+  private onOrchestratorForeground(): void {
+    if (!this.readyForBootstrap()) return;
+
+    this.orchVisibleChars = 0;
+    this.bootstrapThresholdReached = false;
+    this.clearBootstrapTimers();
+    this.bootstrapSafetyTimer = setTimeout(() => {
+      this.bootstrapSafetyTimer = null;
+      this.sendBootstrap();
+    }, BOOTSTRAP_SAFETY_MS);
+  }
+
+  private onOrchestratorData(data: string): void {
+    if (!this.readyForBootstrap()) return;
+
+    this.orchVisibleChars += countVisibleChars(data);
+    if (this.orchVisibleChars < BOOTSTRAP_VISIBLE_CHAR_THRESHOLD) return;
+
+    if (!this.bootstrapThresholdReached) {
+      this.bootstrapThresholdReached = true;
+      if (this.bootstrapSafetyTimer) {
+        clearTimeout(this.bootstrapSafetyTimer);
+        this.bootstrapSafetyTimer = null;
+      }
+      this.bootstrapCapTimer = setTimeout(() => {
+        this.bootstrapCapTimer = null;
+        this.sendBootstrap();
+      }, BOOTSTRAP_CAP_MS);
+    }
+
+    this.scheduleBootstrap(BOOTSTRAP_QUIET_MS);
+  }
+
+  private onPtyProcess = (id: string, name: string): void => {
+    if (this.disposed || !this.orchestratorStarted || id !== this.orchestratorNodeId) return;
+    const orch = this.agentRegistry[this.orchestratorId];
+    if (!orch) return;
+
+    const baseName = path.posix.basename(name);
+    const isAgentRunning = orch.processPattern.test(name) || orch.processPattern.test(baseName);
+
+    if (isAgentRunning) {
+      if (this.orchestratorState !== 'running') {
+        this.orchestratorState = 'running';
+        this.orchestratorRunCount += 1;
+        this.emit('ui', {
+          type: 'node:state',
+          chatId: this.chatId,
+          id: this.orchestratorNodeId,
+          running: true,
+          at: Date.now(),
+        } satisfies ChatSessionEvent);
+        if (process.platform === 'win32') {
+          this.triggerInitialInput(2800);
+        } else {
+          this.onOrchestratorForeground();
+        }
+      }
+    } else if (this.orchestratorState === 'running') {
+      this.orchestratorState = 'idle';
+      this.clearInitialTimers();
+      this.emit('ui', {
+        type: 'node:state',
+        chatId: this.chatId,
+        id: this.orchestratorNodeId,
+        running: false,
+        at: Date.now(),
+      } satisfies ChatSessionEvent);
+    }
+  };
+
   private onPtyData = (id: string, data: string): void => {
     if (this.disposed || !id.startsWith(`${this.chatId}:`)) return;
 
     if (id === this.orchestratorNodeId) {
-      // Only read until the first prompt goes in; kept short so a long session can't grow it.
-      if (!this.bootstrapSent || !this.initialPromptSent) this.orchOutputBuf = (this.orchOutputBuf + data).slice(-64 * 1024);
-      else this.orchOutputBuf = '';
-      const orch = this.agentRegistry[this.orchestratorId];
-      if (orch && !orch.supportsSystemPromptFlag && !this.bootstrapSent) {
-        this.scheduleBootstrap(1200);
-      } else if (orch && orch.supportsSystemPromptFlag && this.initialPrompt && !this.initialPromptSent) {
-        this.maybeSendSystemPromptInitialTurn();
+      const { text, exitCodes } = this.orchMarkerFilter.feed(data);
+      data = text;
+
+      const exitEvents: ChatSessionEvent[] = [];
+      for (const exitCode of exitCodes) {
+        if (this.orchestratorState === 'running' || this.orchestratorState === 'starting') {
+          this.orchestratorState = 'idle';
+          this.clearInitialTimers();
+          exitEvents.push({
+            type: 'node:state',
+            chatId: this.chatId,
+            id: this.orchestratorNodeId,
+            running: false,
+            at: Date.now(),
+            exitCode,
+          });
+        }
       }
+
+      if (data) {
+        // Only read until the first prompt goes in; kept short so a long session can't grow it.
+        if (!this.bootstrapSent || !this.initialPromptSent) this.orchOutputBuf = (this.orchOutputBuf + data).slice(-64 * 1024);
+        else this.orchOutputBuf = '';
+        if (process.platform === 'win32') {
+          this.triggerInitialInput(1200);
+        } else {
+          this.onOrchestratorData(data);
+        }
+        this.emit('ui', {
+          type: 'pty:data',
+          chatId: this.chatId,
+          id,
+          data,
+        } satisfies ChatSessionEvent);
+      }
+
+      for (const ev of exitEvents) {
+        this.emit('ui', ev);
+      }
+      return;
     }
 
     const worker = this.activeWorkers.get(id);
@@ -412,6 +949,7 @@ export class ChatSession extends EventEmitter {
           data: formatted,
         } satisfies ChatSessionEvent);
       }
+      this.handleWorkerSubagents(id, worker);
       return;
     }
 
@@ -437,6 +975,8 @@ export class ChatSession extends EventEmitter {
           data: tail,
         } satisfies ChatSessionEvent);
       }
+      this.handleWorkerSubagents(id, worker);
+      this.clearWorkerSubagents(worker);
       this.activeWorkers.delete(id);
       this.activeWorkerSlots = Math.max(0, this.activeWorkerSlots - 1);
       this.nodePositions.delete(id);
@@ -456,6 +996,19 @@ export class ChatSession extends EventEmitter {
       return;
     }
 
+    if (id === this.orchestratorNodeId) {
+      const tail = this.orchMarkerFilter.flush();
+      if (tail) {
+        this.emit('ui', {
+          type: 'pty:data',
+          chatId: this.chatId,
+          id,
+          data: tail,
+        } satisfies ChatSessionEvent);
+      }
+      this.clearInitialTimers();
+    }
+
     this.emit('ui', {
       type: 'pty:exit',
       chatId: this.chatId,
@@ -466,15 +1019,13 @@ export class ChatSession extends EventEmitter {
 
   public dispose(): void {
     this.disposed = true;
-    if (this.bootstrapTimer) {
-      clearTimeout(this.bootstrapTimer);
-      this.bootstrapTimer = null;
-    }
+    this.clearInitialTimers();
     if (this.discoverTimer) {
       clearTimeout(this.discoverTimer);
       this.discoverTimer = null;
     }
     this.ptyManager.off('data', this.onPtyData);
+    this.ptyManager.off('process', this.onPtyProcess);
     this.ptyManager.off('exit', this.onPtyExit);
     if (this.orchestratorStarted) {
       this.ptyManager.kill(this.orchestratorNodeId);
@@ -484,6 +1035,8 @@ export class ChatSession extends EventEmitter {
       worker.resolve({ ok: false, error: 'Session disposed before worker completed.' });
     }
     this.activeWorkers.clear();
+    this.nativeAgents.clear();
+    this.pendingNativeTasks.length = 0;
     this.poolServer.dispose();
   }
 }

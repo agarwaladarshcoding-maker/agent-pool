@@ -20,10 +20,17 @@ type HelperCommand =
 type HelperEvent =
   | { type: 'ready' }
   | { type: 'data'; id: string; data: string }
+  | { type: 'process'; id: string; name: string }
   | { type: 'exit'; id: string; exitCode: number; signal?: number }
   | { type: 'error'; id?: string; message: string };
 
-const terminals = new Map<string, pty.IPty>();
+interface TerminalEntry {
+  term: pty.IPty;
+  lastProcess?: string;
+}
+
+const PROCESS_POLL_MS = 1000;
+const terminals = new Map<string, TerminalEntry>();
 
 function ensureSpawnHelperExecutable(): void {
   try {
@@ -47,6 +54,24 @@ function send(event: HelperEvent): void {
   }
 }
 
+function pollProcesses(): void {
+  for (const [id, entry] of terminals) {
+    let name: string;
+    try {
+      name = entry.term.process;
+    } catch {
+      continue;
+    }
+    if (name && name !== entry.lastProcess) {
+      entry.lastProcess = name;
+      send({ type: 'process', id, name });
+    }
+  }
+}
+
+const processTimer = setInterval(pollProcesses, PROCESS_POLL_MS);
+processTimer.unref();
+
 ensureSpawnHelperExecutable();
 
 process.on('message', (msg: HelperCommand) => {
@@ -60,7 +85,7 @@ process.on('message', (msg: HelperCommand) => {
           cwd: msg.cwd,
           env: msg.env,
         });
-        terminals.set(msg.id, term);
+        terminals.set(msg.id, { term });
 
         term.onData((data) => {
           send({ type: 'data', id: msg.id, data });
@@ -73,20 +98,20 @@ process.on('message', (msg: HelperCommand) => {
         break;
       }
       case 'write': {
-        terminals.get(msg.id)?.write(msg.data);
+        terminals.get(msg.id)?.term.write(msg.data);
         break;
       }
       case 'resize': {
         const cols = Math.max(10, msg.cols);
         const rows = Math.max(4, msg.rows);
-        terminals.get(msg.id)?.resize(cols, rows);
+        terminals.get(msg.id)?.term.resize(cols, rows);
         break;
       }
       case 'kill': {
-        const term = terminals.get(msg.id);
-        if (term) {
+        const entry = terminals.get(msg.id);
+        if (entry) {
           terminals.delete(msg.id);
-          term.kill();
+          entry.term.kill();
         }
         break;
       }
@@ -103,9 +128,10 @@ process.on('message', (msg: HelperCommand) => {
 });
 
 process.on('disconnect', () => {
-  for (const term of terminals.values()) {
+  clearInterval(processTimer);
+  for (const entry of terminals.values()) {
     try {
-      term.kill();
+      entry.term.kill();
     } catch {
       // ignore
     }

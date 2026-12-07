@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useMemo } from 'react';
 import {
   Background,
   Handle,
@@ -10,6 +10,8 @@ import {
   type NodeProps,
   type NodeTypes,
 } from '@xyflow/react';
+import { useNow } from './useNow';
+import { formatClock } from './types';
 
 export interface MapAgentRecord {
   id: string;
@@ -17,6 +19,10 @@ export interface MapAgentRecord {
   role: 'orchestrator' | 'worker';
   parentId?: string;
   startedAt: number;
+  /** When the current CLI run started; defaults to startedAt. */
+  runningSince?: number;
+  /** Set once the CLI (or its terminal) ended; the clock freezes here. */
+  endedAt?: number;
   task?: string;
   exitCode?: number;
 }
@@ -28,20 +34,12 @@ interface MapCardData extends Record<string, unknown> {
   completedWorkers: number;
 }
 
-function formatDuration(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
-}
-
 const MapAgentNode = memo(({ data }: NodeProps) => {
   const { agent, now, activeWorkers, completedWorkers } = data as MapCardData;
   const isWorker = agent.role === 'worker';
-  const exited = typeof agent.exitCode === 'number';
-  const elapsed = formatDuration(now - agent.startedAt);
+  const exited = agent.endedAt !== undefined || typeof agent.exitCode === 'number';
+  const runningSince = agent.runningSince ?? agent.startedAt;
+  const elapsed = formatClock((agent.endedAt ?? now) - runningSince);
 
   return (
     <div
@@ -61,7 +59,11 @@ const MapAgentNode = memo(({ data }: NodeProps) => {
       </div>
       <div className="ap-map-card-meta">
         <span className="ap-map-status">
-          {exited ? `Exited (${agent.exitCode})` : 'Running'}
+          {typeof agent.exitCode === 'number'
+            ? `Exited (${agent.exitCode})`
+            : exited
+              ? 'Stopped'
+              : 'Running'}
         </span>
         <span className="ap-map-timer">{elapsed}</span>
       </div>
@@ -94,12 +96,8 @@ interface MapViewProps {
 }
 
 export function MapView({ agents, completedWorkers }: MapViewProps): React.ReactElement {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const anyRunning = agents.some((a) => a.endedAt === undefined);
+  const now = useNow(anyRunning);
 
   const workers = useMemo(() => agents.filter((a) => a.role === 'worker'), [agents]);
 
@@ -147,19 +145,23 @@ export function MapView({ agents, completedWorkers }: MapViewProps): React.React
     () =>
       workers
         .filter((w) => Boolean(w.parentId))
-        .map((w) => ({
-          id: `map-edge-${w.parentId}-${w.id}`,
-          source: w.parentId!,
-          target: w.id,
-          animated: true,
-          label: `running · ${formatDuration(now - w.startedAt)}`,
-          labelStyle: { fill: '#a7f3d0', fontSize: 11, fontWeight: 500 },
-          labelBgStyle: { fill: '#15151f', fillOpacity: 0.95 },
-          labelBgPadding: [6, 3] as [number, number],
-          labelBgBorderRadius: 4,
-          markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981' },
-          style: { stroke: '#10b981', strokeWidth: 2 },
-        })),
+        .map((w) => {
+          const running = w.endedAt === undefined;
+          const elapsed = formatClock((w.endedAt ?? now) - (w.runningSince ?? w.startedAt));
+          return {
+            id: `map-edge-${w.parentId}-${w.id}`,
+            source: w.parentId!,
+            target: w.id,
+            animated: running,
+            label: `${running ? 'running' : 'done'} · ${elapsed}`,
+            labelStyle: { fill: '#a7f3d0', fontSize: 11, fontWeight: 500 },
+            labelBgStyle: { fill: '#15151f', fillOpacity: 0.95 },
+            labelBgPadding: [6, 3] as [number, number],
+            labelBgBorderRadius: 4,
+            markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981' },
+            style: { stroke: '#10b981', strokeWidth: 2 },
+          };
+        }),
     [workers, now]
   );
 

@@ -74,6 +74,10 @@ function App(): React.ReactElement {
         setShowSettings(false);
         setShowNewChatModal(true);
         vscodeApi.postMessage({ type: 'agents:refresh' });
+      } else if (msg.type === 'session:title') {
+        setChats((prev) =>
+          prev.map((chat) => (chat.id === msg.chatId ? { ...chat, title: msg.title } : chat))
+        );
       } else if (msg.type === 'session:cliId') {
         setChats((prev) =>
           prev.map((chat) =>
@@ -102,6 +106,7 @@ function App(): React.ReactElement {
         }
       } else if (msg.type === 'node:add') {
         const { id, title, role, parentId, startedAt, task } = msg.node;
+        const at = startedAt ?? Date.now();
         setChats((prev) =>
           prev.map((chat) =>
             chat.id !== msg.chatId
@@ -116,13 +121,35 @@ function App(): React.ReactElement {
                       title,
                       role,
                       parentId,
-                      startedAt: startedAt ?? Date.now(),
+                      startedAt: at,
+                      runningSince: at,
                       task,
                     },
                   ],
                 }
           )
         );
+      } else if (msg.type === 'node:state') {
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id !== msg.chatId
+              ? chat
+              : {
+                  ...chat,
+                  mapAgents: chat.mapAgents.map((a) =>
+                    a.id !== msg.id
+                      ? a
+                      : {
+                          ...a,
+                          runningSince: msg.running ? msg.at : (a.runningSince ?? a.startedAt),
+                          endedAt: msg.running ? undefined : msg.at,
+                          exitCode: msg.running ? undefined : (msg.exitCode ?? a.exitCode),
+                        }
+                  ),
+                }
+          )
+        );
+        dispatchPtyEvent(msg);
       } else if (msg.type === 'node:remove') {
         clearTerminalBuffer(msg.id);
         setChats((prev) =>
@@ -147,7 +174,9 @@ function App(): React.ReactElement {
               : {
                   ...chat,
                   mapAgents: chat.mapAgents.map((a) =>
-                    a.id === msg.id ? { ...a, exitCode: msg.exitCode } : a
+                    a.id === msg.id
+                      ? { ...a, exitCode: msg.exitCode, endedAt: a.endedAt ?? Date.now() }
+                      : a
                   ),
                 }
           )
@@ -178,10 +207,8 @@ function App(): React.ReactElement {
   ) => {
     const num = ++chatCounterRef.current;
     const chatId = `chat-${Date.now()}-${num}`;
-    const agentInfo = agents?.find((a) => a.id === orchestratorId);
-    const fallbackName = agentInfo?.displayName ?? orchestratorId;
-    const title = deriveSessionTitle(initialPrompt, fallbackName);
     const createdAt = Date.now();
+    const title = deriveSessionTitle(initialPrompt, workspaceName, createdAt);
 
     const newChat: ChatRecord = {
       id: chatId,

@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS: Readonly<AgentPoolSettings> = Object.freeze({
   defaultWorkers: [],
   healthCheckMinutes: 10,
   healthCheckLive: false,
+  workspaceAutoEdit: true,
 });
 
 const STORAGE_KEY = 'agentPool.settings.v1';
@@ -26,6 +27,7 @@ const validators: { [K in keyof AgentPoolSettings]: (value: unknown) => AgentPoo
   defaultWorkers: (v) => (Array.isArray(v) ? [...new Set(v.filter(isAgentId))] : undefined),
   healthCheckMinutes: (v) => HEALTH_CHECK_MINUTES.find((m) => m === v),
   healthCheckLive: (v) => (typeof v === 'boolean' ? v : undefined),
+  workspaceAutoEdit: (v) => (typeof v === 'boolean' ? v : undefined),
 };
 
 /** Keeps only known keys with valid values. */

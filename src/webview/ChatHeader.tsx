@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Code2, Network, PanelLeft, Pencil, Pin } from 'lucide-react';
-import type { ChatRecord, ViewMode } from './types';
+import { formatClock, sessionDisplayName, type ChatRecord, type ViewMode } from './types';
+import { MarqueeText } from './MarqueeText';
+import { useNow } from './useNow';
 
 interface ChatHeaderProps {
   activeChat: ChatRecord | null;
@@ -23,7 +25,15 @@ export function ChatHeader({
   const [draft, setDraft] = useState('');
 
   const orch = activeChat?.mapAgents.find((a) => a.role === 'orchestrator');
-  const exited = !activeChat?.isLive || (orch && typeof orch.exitCode === 'number');
+  const exited =
+    !activeChat?.isLive ||
+    Boolean(orch && (typeof orch.exitCode === 'number' || orch.endedAt !== undefined));
+  const orchRunning = Boolean(activeChat?.isLive && orch && orch.endedAt === undefined);
+  const now = useNow(orchRunning);
+  const clock = orch
+    ? formatClock((orch.endedAt ?? now) - (orch.runningSince ?? orch.startedAt))
+    : '';
+  const displayTitle = activeChat ? sessionDisplayName(activeChat) : '';
   const workerCount = activeChat
     ? activeChat.mapAgents.filter((a) => a.role === 'worker').length
     : 0;
@@ -69,17 +79,25 @@ export function ChatHeader({
                 }}
               />
             ) : (
-              <span
+              <MarqueeText
+                text={displayTitle}
                 className="ap-header-chat-title"
                 title="Double-click to rename session"
                 onDoubleClick={() => {
                   setDraft(activeChat.title);
                   setEditing(true);
                 }}
-              >
-                {activeChat.title}
-              </span>
+              />
             )}
+
+            {orch ? (
+              <span
+                className={`ap-header-clock ${orchRunning ? '' : 'ap-header-clock-stopped'}`}
+                title={orchRunning ? 'Elapsed time' : 'Stopped'}
+              >
+                {clock}
+              </span>
+            ) : null}
 
             <button
               type="button"

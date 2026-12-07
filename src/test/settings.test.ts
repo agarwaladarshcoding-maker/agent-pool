@@ -35,4 +35,6 @@ test('health check settings accept only known intervals', () => {
   assert.deepEqual(validateSettingsPatch({ healthCheckMinutes: 7, healthCheckLive: 'yes' }), {});
   assert.equal(DEFAULT_SETTINGS.healthCheckMinutes, 10);
   assert.equal(DEFAULT_SETTINGS.healthCheckLive, false);
+  assert.equal(DEFAULT_SETTINGS.workspaceAutoEdit, true);
+  assert.deepEqual(validateSettingsPatch({ workspaceAutoEdit: 'no' }), {});
 });
