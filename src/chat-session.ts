@@ -14,7 +14,8 @@ import { WorkerStreamAdapter } from './stream-formatter';
 import { stripAnsi } from './strip-ansi';
 
 export type { ChatSessionEvent } from './protocol';
-import type { ChatSessionEvent } from './protocol';
+import type { ChatSessionEvent, ProviderAuthState } from './protocol';
+import { buildRoster, listModels, resolveModel } from './model-roster';
 
 interface ActiveWorker {
   output: string;
@@ -35,6 +36,7 @@ export class ChatSession extends EventEmitter {
   private readonly initialPrompt?: string;
   private readonly isResume: boolean;
   private readonly agentRegistry: Record<AgentId, AgentDefinition>;
+  private readonly providers: () => ProviderAuthState[];
 
   private readonly activeWorkers = new Map<string, ActiveWorker>();
   private readonly nodePositions = new Map<string, { x: number; y: number }>();
@@ -59,6 +61,8 @@ export class ChatSession extends EventEmitter {
     cliSessionId?: string;
     isResume?: boolean;
     agentRegistry?: Record<AgentId, AgentDefinition>;
+    /** The latest provider checks, for the model roster. */
+    providers?: () => ProviderAuthState[];
   }) {
     super();
     this.chatId = opts.chatId ?? 'chat-1';
@@ -70,6 +74,7 @@ export class ChatSession extends EventEmitter {
     this.initialPrompt = opts.initialPrompt?.trim() || undefined;
     this.isResume = Boolean(opts.isResume && opts.cliSessionId);
     this.agentRegistry = opts.agentRegistry ?? AGENTS;
+    this.providers = opts.providers ?? (() => []);
 
     const orch = this.agentRegistry[this.orchestratorId];
     if (opts.cliSessionId) {
@@ -78,7 +83,13 @@ export class ChatSession extends EventEmitter {
       this.cliSessionId = crypto.randomUUID();
     }
 
-    this.poolServer = new PoolServer((req) => this.handleSpawnRequest(req));
+    this.poolServer = new PoolServer(
+      (req) => this.handleSpawnRequest(req),
+      (agent, filter) =>
+        this.allowedWorkers.has(agent as AgentId)
+          ? listModels(agent as AgentId, this.provider(agent as AgentId), filter)
+          : `Agent "${agent}" is not allowed in this session.`
+    );
 
     this.ptyManager.on('data', this.onPtyData);
     this.ptyManager.on('exit', this.onPtyExit);
@@ -92,14 +103,20 @@ export class ChatSession extends EventEmitter {
             .join(', ')
         : 'none';
 
+    const roster = buildRoster([...this.allowedWorkers], this.providers());
     return (
       `You can delegate a task by running \`pool spawn <agent> "<task>"\` in the shell. ` +
       `ONLY the following agents are allowed in this session: ${allowedList}. ` +
       `The command blocks until the worker finishes and prints the result to stdout. ` +
       `STRICT RULE: If the user asks you to spawn or delegate to an agent that is NOT in that allowed list, ` +
       `do NOT substitute or fall back to another allowed agent and do NOT answer on that agent's behalf — ` +
-      `instead, clearly tell the user that the requested agent is not allowed in this session (and list which agents are allowed, if any).`
+      `instead, clearly tell the user that the requested agent is not allowed in this session (and list which agents are allowed, if any).` +
+      (roster ? ` ${roster}` : '')
     );
+  }
+
+  private provider(id: AgentId): ProviderAuthState | undefined {
+    return this.providers().find((p) => p.id === id);
   }
 
   public start(): void {
@@ -246,7 +263,10 @@ export class ChatSession extends EventEmitter {
   }
 
   private async handleSpawnRequest(req: SpawnRequest): Promise<SpawnResponse> {
-    const agentId = req.agent as AgentId;
+    // "agent:model" picks a model; agent ids never contain a colon, model ids may (":free").
+    const colon = req.agent.indexOf(':');
+    const agentId = (colon === -1 ? req.agent : req.agent.slice(0, colon)) as AgentId;
+    const requestedModel = colon === -1 ? undefined : req.agent.slice(colon + 1).trim() || undefined;
     if (!this.allowedWorkers.has(agentId)) {
       const allowed = Array.from(this.allowedWorkers).join(', ') || 'none';
       return {
@@ -262,7 +282,21 @@ export class ChatSession extends EventEmitter {
       return { ok: false, error: `Unknown agent "${req.agent}".` };
     }
 
-    const oneShotArgs = agentDef.oneShotArgs(req.task);
+    // A CLI that is not installed or signed out would only fail after starting: say so now.
+    const status = this.provider(agentId)?.status;
+    if (status === 'notInstalled' || status === 'signedOut') {
+      return {
+        ok: false,
+        error: `${agentDef.displayName} is ${status === 'signedOut' ? 'signed out' : 'not installed'}. Pick another allowed agent or ask the user to fix it in Settings → Providers.`,
+      };
+    }
+    let model: string | undefined;
+    if (requestedModel) {
+      const r = resolveModel(agentId, this.provider(agentId), requestedModel);
+      if (!r.ok) return { ok: false, error: r.error };
+      model = r.ref;
+    }
+    const oneShotArgs = agentDef.oneShotArgs(req.task, model);
     if (!oneShotArgs) {
       return {
         ok: false,
@@ -284,7 +318,7 @@ export class ChatSession extends EventEmitter {
       chatId: this.chatId,
       node: {
         id: workerId,
-        title: agentDef.displayName,
+        title: model ? `${agentDef.displayName} · ${model}` : agentDef.displayName,
         role: 'worker',
         x: workerPos.x,
         y: workerPos.y,

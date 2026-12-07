@@ -23,7 +23,8 @@ export interface AgentDefinition {
   supportsSystemPromptFlag: boolean;
   supportsExplicitSessionId: boolean;
   oneShotFormat: StreamFormat;
-  oneShotArgs: (task: string) => string[] | null;
+  /** Headless run of one task; `model` is a roster ref (see model-roster.ts). */
+  oneShotArgs: (task: string, model?: string) => string[] | null;
 }
 
 export const AGENTS: Record<AgentId, AgentDefinition> = {
@@ -47,11 +48,12 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
       return args;
     },
     oneShotFormat: 'claude-stream',
-    oneShotArgs: (task: string) => [
+    oneShotArgs: (task: string, model?: string) => [
       '--output-format',
       'stream-json',
       '--verbose',
       '--include-partial-messages',
+      ...(model ? ['--model', model] : []),
       '-p',
       task,
     ],
@@ -66,7 +68,13 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     interactiveArgs: (opts?: InteractiveLaunchOptions) =>
       opts?.resumeSessionId ? ['--conversation', opts.resumeSessionId] : [],
     oneShotFormat: 'agy-stream',
-    oneShotArgs: (task: string) => ['--output-format', 'stream-json', '-p', task],
+    oneShotArgs: (task: string, model?: string) => [
+      '--output-format',
+      'stream-json',
+      ...(model ? ['--model', model] : []),
+      '-p',
+      task,
+    ],
   },
   opencode: {
     id: 'opencode',
@@ -78,7 +86,7 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     interactiveArgs: (opts?: InteractiveLaunchOptions) =>
       opts?.resumeSessionId ? ['--session', opts.resumeSessionId] : [],
     oneShotFormat: 'tty',
-    oneShotArgs: (task: string) => ['run', '--thinking', task],
+    oneShotArgs: (task: string, model?: string) => ['run', '--thinking', ...(model ? ['-m', model] : []), task],
   },
   cline: {
     id: 'cline',
@@ -94,7 +102,13 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     // Workers run in plan mode: read-only, so auto-approval cannot edit files or run commands.
     // Without auto-approval, Cline refuses every tool when there is no interactive terminal;
     // its default (a bare prompt) is full "yolo" auto-approval, which we never use.
-    oneShotArgs: (task: string) => ['--plan', '--auto-approve', 'true', task],
+    oneShotArgs: (task: string, model?: string) => [
+      '--plan',
+      '--auto-approve',
+      'true',
+      ...(model ? ['-m', model] : []),
+      task,
+    ],
   },
   muse: {
     id: 'muse',
@@ -106,7 +120,7 @@ export const AGENTS: Record<AgentId, AgentDefinition> = {
     interactiveArgs: (opts?: InteractiveLaunchOptions) =>
       opts?.resumeSessionId ? ['resume', opts.resumeSessionId] : [],
     oneShotFormat: 'tty',
-    oneShotArgs: (task: string) => ['exec', task],
+    oneShotArgs: (task: string, model?: string) => ['exec', ...(model ? ['--model', model] : []), task],
   },
 };
 

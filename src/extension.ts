@@ -189,6 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const session = new ChatSession({
             chatId,
             ptyManager,
+            providers: () => providerAuth.list(),
             orchestratorId,
             allowedWorkers,
             cwd,
@@ -223,6 +224,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const session = new ChatSession({
             chatId: saved.id,
             ptyManager,
+            providers: () => providerAuth.list(),
             orchestratorId: saved.orchestratorId,
             allowedWorkers: saved.allowedWorkers,
             cwd: saved.workspacePath || cwd,

@@ -18,13 +18,15 @@ export interface SpawnResponse {
 }
 
 export type SpawnHandler = (req: SpawnRequest) => Promise<SpawnResponse>;
+/** Answers `pool models <agent> [word]` with the full model list. */
+export type ModelsHandler = (agent: string, filter?: string) => string;
 
 export class PoolServer {
   public readonly tempDir: string;
   public readonly socketPath: string;
   private readonly server: net.Server;
 
-  constructor(handler: SpawnHandler) {
+  constructor(handler: SpawnHandler, models: ModelsHandler = () => 'Model lists are not available.') {
     this.tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-pool-'));
     this.socketPath =
       process.platform === 'win32'
@@ -47,8 +49,14 @@ export class PoolServer {
 
         let response: SpawnResponse;
         try {
-          const parsed = JSON.parse(line) as Partial<SpawnRequest>;
-          if (!parsed.agent || !parsed.task || !parsed.parentId) {
+          const parsed = JSON.parse(line) as Partial<SpawnRequest> & { op?: string; filter?: string };
+          if (parsed.op === 'models' && parsed.agent) {
+            response = {
+              ok: true,
+              output: models(String(parsed.agent), parsed.filter ? String(parsed.filter) : undefined),
+              exitCode: 0,
+            };
+          } else if (!parsed.agent || !parsed.task || !parsed.parentId) {
             response = { ok: false, error: 'Invalid spawn request payload.' };
           } else {
             response = await handler({
@@ -82,8 +90,9 @@ export class PoolServer {
 const net = require('net');
 
 const args = process.argv.slice(2);
-if (args[0] !== 'spawn' || !args[1] || args.length < 3) {
-  process.stderr.write('Usage: pool spawn <agent> "<task>"\\n');
+const isModels = args[0] === 'models' && args[1];
+if (!isModels && (args[0] !== 'spawn' || !args[1] || args.length < 3)) {
+  process.stderr.write('Usage: pool spawn <agent>[:<model>] "<task>"\\n       pool models <agent> [word]\\n');
   process.exit(1);
 }
 
@@ -98,7 +107,8 @@ if (!socketPath || !parentId) {
 }
 
 const client = net.createConnection(socketPath, () => {
-  client.write(JSON.stringify({ agent, task, parentId }) + '\\n');
+  const req = isModels ? { op: 'models', agent, filter: task || undefined, parentId } : { agent, task, parentId };
+  client.write(JSON.stringify(req) + '\\n');
 });
 
 let buf = '';
@@ -119,7 +129,7 @@ client.on('data', (chunk) => {
     if (output) {
       process.stdout.write(output + '\\n');
     }
-    process.stdout.write('[worker exit code: ' + exitCode + ']\\n');
+    if (!isModels) process.stdout.write('[worker exit code: ' + exitCode + ']\\n');
     process.exit(exitCode);
   } catch (err) {
     process.stderr.write('pool protocol error: ' + String(err) + '\\n');
