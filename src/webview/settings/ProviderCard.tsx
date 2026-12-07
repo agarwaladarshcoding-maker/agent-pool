@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import {
+  Activity,
   Check,
   ChevronDown,
   ChevronRight,
@@ -200,6 +201,84 @@ function FlowPanel({ auth, flow }: { auth: ProviderAuthState; flow: Flow }) {
   );
 }
 
+function formatAgo(ts: number): string {
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+function HealthSection({ auth, disabled }: { auth: ProviderAuthState; disabled: boolean }) {
+  const { health } = auth;
+  const live = health.lastLive;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <Section label="Health">
+      <div className="ap-prov-health">
+        <div className="ap-prov-health-row">
+          <span className={`ap-prov-health-state ${live ? (live.ok ? 'ap-ok' : 'ap-bad') : ''}`}>
+            {health.running ? (
+              <>
+                <Loader2 size={12} className="ap-spin" /> Sending a test request…
+              </>
+            ) : live ? (
+              live.ok ? 'Working' : 'Failing'
+            ) : (
+              'No live check yet'
+            )}
+          </span>
+          {live && !health.running ? (
+            <span className="ap-prov-muted">
+              {[`${(live.latencyMs / 1000).toFixed(1)}s`, live.model, formatAgo(live.at)].filter(Boolean).join(' · ')}
+            </span>
+          ) : null}
+          <span className="ap-prov-health-spacer" />
+          {health.history.length ? (
+            <span className="ap-prov-health-dots" aria-label="Recent checks, oldest first">
+              {health.history.map((h) => (
+                <span
+                  key={h.at}
+                  className={`ap-prov-health-dot ${h.ok ? 'ap-ok' : 'ap-bad'} ${h.live ? 'ap-prov-health-dot-live' : ''}`}
+                  title={`${new Date(h.at).toLocaleTimeString()} · ${h.live ? 'test request' : 'sign-in check'} · ${h.ok ? 'OK' : 'failed'}`}
+                />
+              ))}
+            </span>
+          ) : null}
+          <Button disabled={disabled || health.running} onClick={() => send({ type: 'provider:healthCheck', id: auth.id })}>
+            <Activity size={13} /> Check now
+          </Button>
+        </div>
+        {live && !live.ok && !health.running ? <div className="ap-prov-detail">{live.message}</div> : null}
+        <div className="ap-prov-muted">
+          {health.nextAt ? `Next automatic check ${new Date(health.nextAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. ` : 'Automatic checks are off. '}
+          Check now sends one tiny request through the CLI.
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+function ModelChip({ m }: { m: ProviderAuthState['models'][number] }) {
+  const facts = [
+    m.group ? `${m.group}/${m.id}` : m.id,
+    m.free === true ? 'free' : m.free === false ? 'paid' : undefined,
+    m.context ? `${Math.round(m.context / 1000)}k context` : undefined,
+    m.reasoning ? 'reasoning' : undefined,
+    m.vision ? 'images' : undefined,
+  ].filter(Boolean);
+  return (
+    <span className={`ap-prov-chip ${m.free ? 'ap-prov-chip-free' : ''}`} title={facts.join(' · ')}>
+      {m.label ?? m.id}
+      {m.free ? <span className="ap-prov-chip-badge">free</span> : null}
+    </span>
+  );
+}
+
 function ModelList({ models }: { models: ProviderAuthState['models'] }) {
   const [open, setOpen] = useState(false);
   const groups = useMemo(() => {
@@ -220,9 +299,7 @@ function ModelList({ models }: { models: ProviderAuthState['models'] }) {
             {group ? <div className="ap-prov-model-group-name">{group}</div> : null}
             <div className="ap-prov-chips">
               {list.map((m) => (
-                <span key={`${group}/${m.id}`} className="ap-prov-chip" title={m.id}>
-                  {m.label ?? m.id}
-                </span>
+                <ModelChip key={`${group}/${m.id}`} m={m} />
               ))}
             </div>
           </div>
@@ -230,9 +307,7 @@ function ModelList({ models }: { models: ProviderAuthState['models'] }) {
       ) : (
         <div className="ap-prov-chips">
           {preview.map((m) => (
-            <span key={`${m.group}/${m.id}`} className="ap-prov-chip" title={m.group ? `${m.group}/${m.id}` : m.id}>
-              {m.label ?? m.id}
-            </span>
+            <ModelChip key={`${m.group}/${m.id}`} m={m} />
           ))}
         </div>
       )}
@@ -319,8 +394,11 @@ export function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: Provi
                   'Not signed in'
                 )}
               </div>
-              {meta.length || expires ? (
+              {meta.length || expires || account?.tier ? (
                 <div className="ap-prov-meta">
+                  {account?.tier ? (
+                    <span className={`ap-prov-tier ap-prov-tier-${account.tier}`}>{account.tier === 'paid' ? 'Paid' : 'Free'}</span>
+                  ) : null}
                   {meta.map((m) => (
                     <span key={m} className="ap-prov-tag">
                       {m}
@@ -352,6 +430,8 @@ export function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: Provi
           </div>
 
           {auth.flow ? <FlowPanel auth={auth} flow={auth.flow} /> : null}
+
+          {auth.status !== 'checking' || auth.health.lastLive ? <HealthSection auth={auth} disabled={flowRunning} /> : null}
 
           {auth.usage.length ? (
             <Section label="Usage">

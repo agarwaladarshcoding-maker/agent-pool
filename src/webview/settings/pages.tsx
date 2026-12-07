@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArchiveRestore, Trash2 } from 'lucide-react';
+import { Activity, ArchiveRestore, Trash2 } from 'lucide-react';
 import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
 import type { AgentStatus } from '../../protocol';
@@ -83,6 +83,42 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
         />
       </SettingsGroup>
 
+      <SettingsGroup title="Provider health">
+        <SettingsRow
+          title="Automatic health check"
+          htmlFor="set-health-every"
+          description="Re-checks every CLI's sign-in on a schedule and warns you when one stops working."
+          control={
+            <Select
+              id="set-health-every"
+              value={String(settings.healthCheckMinutes)}
+              onChange={(v) => update({ healthCheckMinutes: Number(v) as AgentPoolSettings['healthCheckMinutes'] })}
+              options={[
+                { value: '0', label: 'Off' },
+                { value: '5', label: 'Every 5 minutes' },
+                { value: '10', label: 'Every 10 minutes' },
+                { value: '30', label: 'Every 30 minutes' },
+                { value: '60', label: 'Every hour' },
+              ]}
+            />
+          }
+        />
+        <SettingsRow
+          title="Send a test request"
+          htmlFor="set-health-live"
+          description="Scheduled checks also send each CLI one tiny request, to prove the model answers. Uses a little of each plan's quota."
+          control={
+            <Switch
+              id="set-health-live"
+              label="Send a test request"
+              checked={settings.healthCheckLive}
+              disabled={settings.healthCheckMinutes === 0}
+              onChange={(v) => update({ healthCheckLive: v })}
+            />
+          }
+        />
+      </SettingsGroup>
+
       <SettingsGroup title="Confirmations">
         <SettingsRow
           title="Delete confirmation"
@@ -131,6 +167,14 @@ export function ProvidersPage({
         Each CLI keeps its own sign-in; Agent Pool never stores keys or tokens. Sign in runs the CLI's own login
         right here: open the link, approve in your browser, and paste a code back if the CLI asks for one.
       </p>
+      <div className="ap-prov-toolbar">
+        <Button
+          disabled={providers.some((p) => p.health.running)}
+          onClick={() => vscodeApi.postMessage({ type: 'provider:healthCheck' })}
+        >
+          <Activity size={13} /> Check all now
+        </Button>
+      </div>
       {providers.map((p) => (
         <ProviderCard key={p.id} auth={p} agent={agents?.find((a) => a.id === p.id)} />
       ))}

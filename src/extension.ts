@@ -93,8 +93,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const providerAuth = new ProviderAuthService(ptyManager, (msg) => void post(msg));
 
-    const postSettings = (settings = settingsStore.get()) =>
-      post({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
+    const postSettings = (settings = settingsStore.get()) => {
+      providerAuth.setSchedule(settings.healthCheckMinutes, settings.healthCheckLive);
+      return post({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
+    };
 
     /** Host-side modal confirm (window.confirm does not work in webviews). */
     const confirmAction = async (chatId: string, verb: 'Delete' | 'Archive'): Promise<boolean> => {
@@ -139,6 +141,9 @@ export function activate(context: vscode.ExtensionContext): void {
         case 'provider:recheck':
           if (msg.id) void providerAuth.probe(msg.id);
           else void providerAuth.probeAll();
+          break;
+        case 'provider:healthCheck':
+          void providerAuth.healthCheck(msg.id);
           break;
         case 'provider:signIn':
           providerAuth.signIn(msg.id, msg.method);

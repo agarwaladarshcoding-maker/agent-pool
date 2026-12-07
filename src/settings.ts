@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { isAgentId, type AgentPoolSettings } from './protocol';
+import { HEALTH_CHECK_MINUTES, isAgentId, type AgentPoolSettings } from './protocol';
 
 export type { AgentPoolSettings };
 
@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS: Readonly<AgentPoolSettings> = Object.freeze({
   confirmArchive: false,
   defaultOrchestrator: '',
   defaultWorkers: [],
+  healthCheckMinutes: 5,
+  healthCheckLive: false,
 });
 
 const STORAGE_KEY = 'agentPool.settings.v1';
@@ -22,6 +24,8 @@ const validators: { [K in keyof AgentPoolSettings]: (value: unknown) => AgentPoo
   confirmArchive: (v) => (typeof v === 'boolean' ? v : undefined),
   defaultOrchestrator: (v) => (v === '' || isAgentId(v) ? v : undefined),
   defaultWorkers: (v) => (Array.isArray(v) ? [...new Set(v.filter(isAgentId))] : undefined),
+  healthCheckMinutes: (v) => HEALTH_CHECK_MINUTES.find((m) => m === v),
+  healthCheckLive: (v) => (typeof v === 'boolean' ? v : undefined),
 };
 
 /** Keeps only known keys with valid values. */

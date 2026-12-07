@@ -26,7 +26,11 @@ export interface ProbeResult {
   credentials?: ProviderCredential[];
 }
 
-export type RunFn = (args: string[], timeoutMs?: number) => Promise<{ code: number; stdout: string }>;
+export type RunFn = (
+  args: string[],
+  timeoutMs?: number,
+  cwd?: string
+) => Promise<{ code: number; stdout: string; stderr?: string }>;
 
 const home = () => os.homedir();
 
@@ -91,15 +95,18 @@ export function parseClaudeStatus(stdout: string): ProbeResult {
           : 'API key';
   const email = text(s.email);
   const org = text(s.orgName);
+  const plan = text(s.subscriptionType) ?? text(s.planTier);
   return {
     status: 'signedIn',
     account: {
       email,
       // "x@y's Organization" only repeats the email.
       org: org && email && org.startsWith(email) ? undefined : org,
-      plan: claudePlanLabel(text(s.subscriptionType) ?? text(s.planTier)),
+      plan: claudePlanLabel(plan),
       method,
       expiresAt: text(s.loginExpiresAt),
+      // Subscriptions other than Free, the Console and cloud providers are all billed.
+      tier: viaSubscription ? (plan ? (/^free$/i.test(plan) ? 'free' : 'paid') : undefined) : 'paid',
     },
     models: CLAUDE_MODELS,
   };
@@ -196,23 +203,67 @@ export function parseProviderSlashModels(stdout: string): ProviderModel[] {
   return models;
 }
 
+/**
+ * Parses `opencode models --verbose`: a "provider/model" line, then that model's JSON
+ * (models.dev metadata: cost per million tokens, context limit, capabilities).
+ */
+export function parseOpencodeVerboseModels(stdout: string): ProviderModel[] {
+  const models: ProviderModel[] = [];
+  const lines = stripAnsi(stdout).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const head = lines[i].trim().match(/^([\w.-]+)\/(\S+)$/);
+    if (!head || lines[i + 1]?.trim() !== '{') continue;
+    let end = i + 1;
+    while (end < lines.length && lines[end] !== '}') end++;
+    let meta: Record<string, unknown> | undefined;
+    try {
+      meta = obj(JSON.parse(lines.slice(i + 1, end + 1).join('\n')));
+    } catch {
+      meta = undefined;
+    }
+    const cost = obj(meta?.cost);
+    const caps = obj(meta?.capabilities);
+    const context = obj(meta?.limit)?.context;
+    models.push({
+      id: head[2],
+      group: head[1],
+      label: text(meta?.name),
+      free: cost ? cost.input === 0 && cost.output === 0 : undefined,
+      context: typeof context === 'number' && context > 0 ? context : undefined,
+      reasoning: typeof caps?.reasoning === 'boolean' ? caps.reasoning : undefined,
+      vision: typeof obj(caps?.input)?.image === 'boolean' ? (obj(caps?.input)?.image as boolean) : undefined,
+    });
+    i = end;
+  }
+  return models;
+}
+
 export async function probeOpencode(run: RunFn): Promise<ProbeResult> {
   const list = await run(['auth', 'list']);
   if (list.code !== 0) return { status: 'error', detail: 'Could not read `opencode auth list`.' };
   const credentials = parseOpencodeAuthList(list.stdout);
-  const models = parseProviderSlashModels((await run(['models'], 45_000)).stdout);
+  let models = parseOpencodeVerboseModels((await run(['models', '--verbose'], 45_000)).stdout);
+  if (models.length === 0) models = parseProviderSlashModels((await run(['models'], 45_000)).stdout);
+  const free = models.filter((m) => m.free).length;
+  const paid = models.filter((m) => m.free === false).length;
+  const split = free || paid ? ` ${free} free and ${paid} paid models.` : '';
   return {
     status: credentials.length > 0 ? 'signedIn' : 'ready',
     detail:
-      credentials.length > 0
-        ? `${credentials.length} provider credential${credentials.length === 1 ? '' : 's'}`
-        : 'Free OpenCode models work without signing in. Add a provider to use your own keys or plan.',
+      (credentials.length > 0
+        ? `${credentials.length} provider credential${credentials.length === 1 ? '' : 's'}.`
+        : 'Free OpenCode models work without signing in. Add a provider to use your own keys or plan.') + split,
+    // Free models need no account; saved keys bill their provider per use.
+    account: { tier: paid > 0 && credentials.length > 0 ? 'paid' : 'free', method: 'Per-provider credentials' },
     credentials,
     models,
   };
 }
 
 /* ---------- Cline ---------- */
+
+/** OpenRouter-style ids mark free models: "openrouter/free", "vendor/model:free". */
+export const isFreeModelId = (id: string): boolean => /(^|[/:-])free$/i.test(id);
 
 /** Reads the display fields of ~/.cline/data/settings/providers.json. */
 export function parseClineProviders(raw: unknown): ProbeResult {
@@ -230,7 +281,7 @@ export function parseClineProviders(raw: unknown): ProbeResult {
     const hasKey = Boolean(text(settings?.apiKey) || text(auth?.apiKey));
     if (hasOauth || hasKey) credentials.push({ label: id === 'cline' ? 'Cline' : titleCase(id), kind: hasOauth ? 'OAuth' : 'API key' });
     const model = text(settings?.model);
-    if (model) models.push({ id: model, group: id });
+    if (model) models.push({ id: model, group: id, free: isFreeModelId(model) });
   }
   if (credentials.length === 0) return { status: 'signedOut', detail: 'No provider signed in.' };
   const active = text(root.lastUsedProvider) ?? Object.keys(providers)[0];
@@ -243,6 +294,7 @@ export function parseClineProviders(raw: unknown): ProbeResult {
       name,
       email: text(user?.email),
       method: active === 'cline' ? 'Cline account' : `${titleCase(active)} provider`,
+      tier: models.length && models.every((m) => m.free) ? 'free' : models.length ? 'paid' : undefined,
     },
     credentials,
     models,
@@ -273,6 +325,7 @@ export function parseMuseAuth(raw: unknown, envKey: boolean): ProbeResult {
       email: text(meta.user_email),
       method: mechanism === 'oauth' ? 'Meta account' : mechanism === 'api_key' ? 'API key' : mechanism,
       plan: meta.subs_active === true ? 'Subscription active' : meta.subs_active === false ? 'No subscription' : undefined,
+      tier: meta.subs_active === true ? 'paid' : meta.subs_active === false ? 'free' : undefined,
     },
     detail: envKey ? 'META_API_KEY is set and takes priority over this login.' : undefined,
   };
@@ -312,6 +365,7 @@ export async function probeMuse(run: RunFn): Promise<ProbeResult> {
     const u = obj(JSON.parse(usage.stdout));
     if (u && u.allowance === null && text(u.reason) === 'no_allowance' && result.account) {
       result.account.plan = result.account.plan ?? 'No subscription allowance';
+      result.account.tier = result.account.tier ?? 'free';
     }
   } catch {
     // older Muse without --json
@@ -325,4 +379,92 @@ export const PROBES: Record<AgentId, (run: RunFn) => Promise<ProbeResult>> = {
   opencode: probeOpencode,
   cline: () => probeCline(),
   muse: probeMuse,
+};
+
+/* ---------- live health checks ---------- */
+
+export const PING_PROMPT = 'Reply with exactly: OK';
+
+export interface LiveCheckResult {
+  ok: boolean;
+  model?: string;
+  message: string;
+}
+
+/**
+ * A live check sends each CLI one tiny request through its normal headless mode, so it proves
+ * the whole path works: binary, sign-in, network and model. Each picks the cheapest setup the
+ * CLI allows (Claude: Haiku with no tools, MCP or settings, about 1k tokens).
+ */
+export interface LiveCheck {
+  args(models: ProviderModel[]): string[];
+  parse(code: number, stdout: string, stderr: string): LiveCheckResult;
+}
+
+const lastLine = (s: string) =>
+  stripAnsi(s)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^[{[]/.test(l))
+    .pop();
+
+/** Generic result: exit 0 and an "OK" in the answer. */
+export function parsePlainPing(code: number, stdout: string, stderr: string): LiveCheckResult {
+  const out = stripAnsi(stdout);
+  if (code === 0 && /\bOK\b/.test(out)) {
+    // OpenCode names its model on stderr: "> build · model-id".
+    const model = stripAnsi(`${stderr}\n${out}`).match(/[·•]\s*([\w./:-]+)\s*$/m)?.[1];
+    return { ok: true, model, message: 'Answered a test request.' };
+  }
+  const reason = lastLine(stderr) ?? lastLine(stdout);
+  return { ok: false, message: (reason ?? (code === 0 ? 'No answer.' : `Exited with code ${code}.`)).slice(0, 240) };
+}
+
+export function parseClaudePing(code: number, stdout: string, stderr: string): LiveCheckResult {
+  let r: Record<string, unknown> | undefined;
+  try {
+    r = obj(JSON.parse(stdout));
+  } catch {
+    return parsePlainPing(code, stdout, stderr);
+  }
+  const model = Object.keys(obj(r?.modelUsage) ?? {})[0];
+  if (r && r.is_error !== true && /\bOK\b/.test(String(r.result ?? ''))) {
+    return { ok: true, model, message: 'Answered a test request.' };
+  }
+  return { ok: false, model, message: (text(r?.result) ?? text(r?.subtype) ?? `Exited with code ${code}.`).slice(0, 240) };
+}
+
+export function parseAgyPing(code: number, stdout: string, stderr: string): LiveCheckResult {
+  let r: Record<string, unknown> | undefined;
+  try {
+    r = obj(JSON.parse(stdout));
+  } catch {
+    return parsePlainPing(code, stdout, stderr);
+  }
+  if (r?.status === 'SUCCESS' && /\bOK\b/.test(String(r.response ?? ''))) {
+    return { ok: true, message: 'Answered a test request.' };
+  }
+  return { ok: false, message: (text(r?.response) ?? text(r?.status) ?? `Exited with code ${code}.`).slice(0, 240) };
+}
+
+export const LIVE_CHECKS: Record<AgentId, LiveCheck> = {
+  claude: {
+    args: () => [
+      '-p', PING_PROMPT, '--model', 'haiku', '--output-format', 'json', '--max-turns', '1',
+      '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--system-prompt', 'Answer briefly.',
+    ],
+    parse: parseClaudePing,
+  },
+  agy: {
+    // The lowest effort of the first model family keeps the quota cost small.
+    args: (models) => {
+      const low = models.find((m) => /-low$/.test(m.id))?.id;
+      return ['-p', PING_PROMPT, '--output-format', 'json', '--print-timeout', '90s', ...(low ? ['--model', low] : [])];
+    },
+    parse: parseAgyPing,
+  },
+  opencode: { args: () => ['run', PING_PROMPT], parse: parsePlainPing },
+  // Plan mode is read-only; auto-approve only stops it waiting for a terminal.
+  cline: { args: () => ['--plan', '--auto-approve', 'true', PING_PROMPT], parse: parsePlainPing },
+  muse: { args: () => ['exec', PING_PROMPT], parse: parsePlainPing },
 };

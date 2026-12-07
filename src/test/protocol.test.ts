@@ -49,6 +49,8 @@ test('provider messages only accept known agents', () => {
   assert.equal(parseWebviewMessage({ type: 'provider:signOut', id: '../../bin/sh' }), null);
   assert.deepEqual(parseWebviewMessage({ type: 'provider:recheck' }), { type: 'provider:recheck' });
   assert.equal(parseWebviewMessage({ type: 'provider:recheck', id: 'gpt' }), null);
+  assert.deepEqual(parseWebviewMessage({ type: 'provider:healthCheck', id: 'muse' }), { type: 'provider:healthCheck', id: 'muse' });
+  assert.equal(parseWebviewMessage({ type: 'provider:healthCheck', id: 'gpt' }), null);
   assert.deepEqual(parseWebviewMessage({ type: 'provider:submitCode', id: 'claude', code: ' abc#123 ' }), {
     type: 'provider:submitCode',
     id: 'claude',

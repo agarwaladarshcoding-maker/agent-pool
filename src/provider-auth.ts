@@ -1,11 +1,12 @@
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { AGENTS, AGENT_LIST, type AgentId, buildAugmentedPath, resolveAgentBinary } from './agents';
-import { PROBES, type RunFn } from './provider-info';
+import { LIVE_CHECKS, PROBES, type RunFn } from './provider-info';
 import type { PtyManager } from './pty-manager';
-import type { AuthStatus, HostToWebview, ProviderAuthState, SignInFlow } from './protocol';
+import type { AuthStatus, HealthResult, HostToWebview, ProviderAuthState, SignInFlow } from './protocol';
 import { stripAnsi } from './strip-ansi';
 
 export type { AuthStatus, ProviderAuthState };
@@ -73,11 +74,15 @@ const CONTROLLERS: Record<AgentId, Controller> = {
 };
 
 const STATUS_TIMEOUT_MS = 30_000;
-const MAX_OUTPUT_BYTES = 1024 * 1024;
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const FLOW_TIMEOUT_MS = 10 * 60_000;
 const POLL_MS = 4000;
 const SUCCESS_LINGER_MS = 6000;
 const MAX_SCAN = 64 * 1024;
+const LIVE_TIMEOUT_MS = 120_000;
+const HEALTH_HISTORY = 12;
+/** Statuses that mean the CLI can take work. */
+const USABLE: AuthStatus[] = ['signedIn', 'ready'];
 
 const URL_RE = /https?:\/\/[^\s"'<>`\u0007\u001b]+/g;
 const DEVICE_CODE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
@@ -100,20 +105,29 @@ export function scanLoginOutput(raw: string): Pick<SignInFlow, 'url' | 'userCode
 
 const cliEnv = () => ({ ...process.env, PATH: buildAugmentedPath() });
 
-/** Runs a short status command: argument array (no shell), time and output limits. */
+/** Runs a short command: argument array (no shell), time and output limits, stdin closed. */
 function runCli(binary: string): RunFn {
-  return (args, timeoutMs = STATUS_TIMEOUT_MS) =>
+  return (args, timeoutMs = STATUS_TIMEOUT_MS, cwd = os.homedir()) =>
     new Promise((resolve) => {
-      cp.execFile(
+      const child = cp.execFile(
         binary,
         args,
-        { cwd: os.homedir(), env: cliEnv(), timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
-        (err, stdout) => {
+        { cwd, env: cliEnv(), timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
+        (err, stdout, stderr) => {
           const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : -1) : 0;
-          resolve({ code, stdout: String(stdout ?? '') });
+          resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
         }
       );
+      // Some CLIs wait for piped input until stdin closes.
+      child.stdin?.end();
     });
+}
+
+/** An empty folder for live checks, so no CLI loads a project's files or instructions. */
+let pingDir: string | undefined;
+function getPingDir(): string {
+  if (!pingDir || !fs.existsSync(pingDir)) pingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-pool-health-'));
+  return pingDir;
 }
 
 function isExecutable(file: string): boolean {
@@ -141,6 +155,7 @@ export class ProviderAuthService implements vscode.Disposable {
   private readonly probing = new Map<AgentId, Promise<void>>();
   private flowCounter = 0;
   private disposed = false;
+  private schedule?: { timer: NodeJS.Timeout; minutes: number; live: boolean };
   private readonly onPtyData = (id: string, data: string) => this.handleData(id, data);
   private readonly onPtyExit = (id: string, exitCode: number) => void this.handleExit(id, exitCode);
 
@@ -159,6 +174,7 @@ export class ProviderAuthService implements vscode.Disposable {
         authKind: c.authKind,
         signInMethods: c.signInMethods,
         canSignOut: Boolean(c.signOut),
+        health: { running: false, history: [] },
       });
     }
     pty.on('data', this.onPtyData);
@@ -207,6 +223,100 @@ export class ProviderAuthService implements vscode.Disposable {
     this.probing.set(id, run);
     return run;
   }
+
+  /* ---------- health checks ---------- */
+
+  /**
+   * Schedules automatic health checks. Each tick re-reads every CLI's sign-in (free) and, when
+   * `live` is on, also sends each usable CLI a tiny real request. 0 minutes turns them off.
+   */
+  public setSchedule(minutes: number, live: boolean): void {
+    if (this.schedule?.minutes === minutes && this.schedule.live === live) return;
+    if (this.schedule) clearInterval(this.schedule.timer);
+    this.schedule = undefined;
+    if (minutes > 0 && !this.disposed) {
+      const ms = minutes * 60_000;
+      const timer = setInterval(() => void this.runScheduled(), ms);
+      this.schedule = { timer, minutes, live };
+    }
+    this.markNext();
+  }
+
+  /** A check started by hand: always live, for one provider or all. */
+  public healthCheck(id?: AgentId): Promise<void> {
+    const ids = id ? [id] : AGENT_LIST.map((a) => a.id);
+    return Promise.all(ids.map((i) => this.checkOne(i, true, false))).then(() => this.markNext());
+  }
+
+  private async runScheduled(): Promise<void> {
+    const live = Boolean(this.schedule?.live);
+    await Promise.all(AGENT_LIST.map((a) => this.checkOne(a.id, live, true)));
+    this.markNext();
+  }
+
+  private async checkOne(id: AgentId, live: boolean, scheduled: boolean): Promise<void> {
+    if (this.flowRunning(id) || this.states.get(id)?.health.running) return;
+    const before = this.states.get(id)!;
+    const wasOk = before.health.history.at(-1)?.ok ?? USABLE.includes(before.status);
+    await this.probe(id, true);
+    const after = this.states.get(id)!;
+    if (after.status === 'notInstalled') return;
+    let ok = USABLE.includes(after.status);
+    let message = after.detail ?? 'Not signed in.';
+    if (ok && live) {
+      const r = await this.liveCheck(id);
+      ok = r.ok;
+      message = r.message;
+    } else {
+      this.pushHealth(id, { at: Date.now(), ok, live: false });
+    }
+    if (scheduled && wasOk && !ok && !this.disposed) {
+      void vscode.window.showWarningMessage(`Agent Pool: ${AGENTS[id].displayName} failed its health check. ${message}`);
+    }
+  }
+
+  /** Sends the CLI one tiny request and records whether it answered. */
+  private async liveCheck(id: AgentId): Promise<{ ok: boolean; message: string }> {
+    const check = LIVE_CHECKS[id];
+    const state = this.states.get(id)!;
+    this.patch(id, { health: { ...state.health, running: true } });
+    const started = Date.now();
+    let result: { ok: boolean; model?: string; message: string };
+    try {
+      const { code, stdout, stderr } = await runCli(resolveAgentBinary(AGENTS[id].binary))(
+        check.args(state.models),
+        LIVE_TIMEOUT_MS,
+        getPingDir()
+      );
+      result = check.parse(code, stdout, stderr ?? '');
+    } catch (err) {
+      console.error(`[Agent Pool] ${id} live check failed`, err);
+      result = { ok: false, message: 'The check could not run.' };
+    }
+    const at = Date.now();
+    const lastLive = { at, ok: result.ok, live: true, latencyMs: at - started, model: result.model, message: result.message };
+    const health = this.states.get(id)!.health;
+    this.patch(id, { health: { ...health, running: false, lastLive } });
+    this.pushHealth(id, { at, ok: result.ok, live: true });
+    return result;
+  }
+
+  private pushHealth(id: AgentId, entry: HealthResult): void {
+    const health = this.states.get(id)?.health;
+    if (health) this.patch(id, { health: { ...health, history: [...health.history, entry].slice(-HEALTH_HISTORY) } });
+  }
+
+  /** Shows on each card when the next scheduled check runs. */
+  private markNext(): void {
+    const nextAt = this.schedule ? Date.now() + this.schedule.minutes * 60_000 : undefined;
+    for (const a of AGENT_LIST) {
+      const health = this.states.get(a.id)?.health;
+      if (health) this.states.set(a.id, { ...this.states.get(a.id)!, health: { ...health, nextAt } });
+    }
+    if (!this.disposed) this.post({ type: 'providers:state', providers: this.list() });
+  }
+
+  /* ---------- sign-in ---------- */
 
   public signIn(id: AgentId, methodId: unknown): void {
     const c = CONTROLLERS[id];
@@ -472,6 +582,8 @@ export class ProviderAuthService implements vscode.Disposable {
 
   public dispose(): void {
     this.disposed = true;
+    if (this.schedule) clearInterval(this.schedule.timer);
+    this.schedule = undefined;
     for (const [id, flow] of this.flows) {
       for (const t of flow.timers) clearTimeout(t);
       const s = this.states.get(id)?.flow;

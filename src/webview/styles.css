@@ -2073,3 +2073,103 @@ body,
   background: rgba(16, 185, 129, 0.15);
   color: var(--ag-green);
 }
+
+/* ---------- provider health and tiers ---------- */
+
+.ap-switch:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ap-prov-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin: -4px 0 12px;
+}
+
+.ap-prov-tier {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ap-prov-tier-paid {
+  background: var(--ag-accent-soft);
+  color: var(--ag-accent-hover);
+}
+
+.ap-prov-tier-free {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--ag-green);
+}
+
+.ap-prov-chip-free {
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.ap-prov-chip-badge {
+  margin-left: 5px;
+  font-size: 9.5px;
+  color: var(--ag-green);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ap-prov-health {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ap-prov-health-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ap-prov-health-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ag-text-muted);
+}
+
+.ap-prov-health-state.ap-ok {
+  color: var(--ag-green);
+}
+
+.ap-prov-health-state.ap-bad {
+  color: var(--ag-danger);
+}
+
+.ap-prov-health-spacer {
+  flex: 1;
+}
+
+.ap-prov-health-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.ap-prov-health-dot {
+  width: 6px;
+  height: 14px;
+  border-radius: 2px;
+  opacity: 0.55;
+}
+
+.ap-prov-health-dot-live {
+  opacity: 1;
+}
+
+.ap-prov-health-dot.ap-ok {
+  background: var(--ag-green);
+}
+
+.ap-prov-health-dot.ap-bad {
+  background: var(--ag-danger);
+}

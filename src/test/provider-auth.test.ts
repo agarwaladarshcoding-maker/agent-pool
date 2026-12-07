@@ -27,6 +27,7 @@ test('claude: account, plan and expiry from auth status', () => {
     plan: 'Claude Pro',
     method: 'Claude subscription',
     expiresAt: '2027-01-05T04:24:21.907Z',
+    tier: 'paid',
   });
   assert.ok(r.models && r.models.length > 0);
 });
@@ -92,7 +93,7 @@ test('cline: account from the OAuth provider, never the tokens', () => {
     },
   });
   assert.equal(r.status, 'signedIn');
-  assert.deepEqual(r.account, { name: 'U X', email: 'u@x.y', method: 'Cline account' });
+  assert.deepEqual(r.account, { name: 'U X', email: 'u@x.y', method: 'Cline account', tier: 'paid' });
   assert.deepEqual(r.credentials, [
     { label: 'Cline', kind: 'OAuth' },
     { label: 'Openrouter', kind: 'API key' },
@@ -106,7 +107,7 @@ test('muse: account from auth.json, env key, catalog', () => {
     { providers: { meta: { mechanism: 'oauth', user_full_name: 'A B', user_email: 'a@b.c', subs_active: false } } },
     false
   );
-  assert.deepEqual(r.account, { name: 'A B', email: 'a@b.c', method: 'Meta account', plan: 'No subscription' });
+  assert.deepEqual(r.account, { name: 'A B', email: 'a@b.c', method: 'Meta account', plan: 'No subscription', tier: 'free' });
   assert.equal(info.parseMuseAuth(undefined, false).status, 'signedOut');
   assert.equal(info.parseMuseAuth(undefined, true).status, 'signedIn');
   assert.deepEqual(
@@ -130,4 +131,63 @@ test('login output: link and paste prompt (Claude), localhost ignored', () => {
   assert.equal(r.needsCode, true);
   assert.equal(r.userCode, undefined);
   assert.equal(scanLoginOutput('listening on http://localhost:54545/callback').url, undefined);
+});
+
+test('tiers: claude plans, console and free', () => {
+  const tier = (s: object) => info.parseClaudeStatus(JSON.stringify({ loggedIn: true, ...s })).account?.tier;
+  assert.equal(tier({ authMethod: 'claude.ai', subscriptionType: 'pro' }), 'paid');
+  assert.equal(tier({ authMethod: 'claude.ai', subscriptionType: 'free' }), 'free');
+  assert.equal(tier({ authMethod: 'claude.ai' }), undefined);
+  assert.equal(tier({ authMethod: 'console' }), 'paid');
+});
+
+test('tiers: muse subscription and cline free models', () => {
+  const meta = (subs_active: boolean) => ({ providers: { meta: { mechanism: 'oauth', subs_active } } });
+  assert.equal(info.parseMuseAuth(meta(true), false).account?.tier, 'paid');
+  assert.equal(info.parseMuseAuth(meta(false), false).account?.tier, 'free');
+  assert.ok(info.isFreeModelId('openrouter/free'));
+  assert.ok(info.isFreeModelId('deepseek/deepseek-r1:free'));
+  assert.ok(!info.isFreeModelId('anthropic/claude-sonnet-5-5'));
+  const cline = (model: string) =>
+    info.parseClineProviders({
+      lastUsedProvider: 'cline',
+      providers: { cline: { settings: { model, auth: { accessToken: 'x', metadata: { userInfo: { name: 'N' } } } } } },
+    });
+  assert.equal(cline('openrouter/free').account?.tier, 'free');
+  assert.equal(cline('anthropic/claude-opus-5-5').account?.tier, 'paid');
+});
+
+test('opencode: verbose models carry cost, context and capabilities', () => {
+  const block = (id: string, input: number, image: boolean) =>
+    `${id}\n${JSON.stringify(
+      { name: id.split('/')[1], cost: { input, output: input }, limit: { context: 200000 }, capabilities: { reasoning: true, input: { image } } },
+      null,
+      2
+    )}`;
+  const models = info.parseOpencodeVerboseModels([block('opencode/big-pickle', 0, false), block('tencent/hy-pro', 1.2, true)].join('\n'));
+  assert.deepEqual(models, [
+    { id: 'big-pickle', group: 'opencode', label: 'big-pickle', free: true, context: 200000, reasoning: true, vision: false },
+    { id: 'hy-pro', group: 'tencent', label: 'hy-pro', free: false, context: 200000, reasoning: true, vision: true },
+  ]);
+  assert.deepEqual(info.parseOpencodeVerboseModels('opencode/x\nnot json'), []);
+});
+
+test('live checks: claude, agy and plain CLI output', () => {
+  const ok = info.parseClaudePing(0, JSON.stringify({ is_error: false, result: 'OK', modelUsage: { 'claude-haiku-5-5': {} } }), '');
+  assert.deepEqual(ok, { ok: true, model: 'claude-haiku-5-5', message: 'Answered a test request.' });
+  assert.equal(info.parseClaudePing(1, JSON.stringify({ is_error: true, result: 'Invalid API key' }), '').message, 'Invalid API key');
+  assert.equal(info.parseAgyPing(0, JSON.stringify({ status: 'SUCCESS', response: 'OK\n' }), '').ok, true);
+  assert.equal(info.parseAgyPing(1, JSON.stringify({ status: 'ERROR', response: 'Quota exceeded' }), '').message, 'Quota exceeded');
+  const oc = info.parsePlainPing(0, '\x1b[0m\n> build · nemotron-3.5-super-vl-free\n\x1b[0m\nOK\n', '');
+  assert.equal(oc.ok, true);
+  assert.equal(oc.model, 'nemotron-3.5-super-vl-free');
+  assert.equal(info.parsePlainPing(0, 'OK\n', '\x1b[0m\n> build · big-pickle\n').model, 'big-pickle');
+  assert.deepEqual(info.parsePlainPing(1, '', 'Error: not logged in\n'), { ok: false, message: 'Error: not logged in' });
+  assert.equal(info.parsePlainPing(0, 'Sorry, I cannot.', '').ok, false);
+});
+
+test('live checks: claude ping stays cheap', () => {
+  const args = info.LIVE_CHECKS.claude.args([]);
+  for (const flag of ['--tools', '--strict-mcp-config', '--setting-sources', '--model']) assert.ok(args.includes(flag), flag);
+  assert.deepEqual(info.LIVE_CHECKS.agy.args([{ id: 'g-high' }, { id: 'g-low' }]).slice(-2), ['--model', 'g-low']);
 });

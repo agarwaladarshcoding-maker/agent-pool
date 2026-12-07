@@ -29,7 +29,14 @@ export interface AgentPoolSettings {
   defaultOrchestrator: AgentId | '';
   /** Workers preselected in New Session. */
   defaultWorkers: AgentId[];
+  /** Minutes between automatic provider health checks; 0 turns them off. */
+  healthCheckMinutes: HealthCheckMinutes;
+  /** Scheduled checks also send each CLI a tiny live request (uses a little quota). */
+  healthCheckLive: boolean;
 }
+
+export const HEALTH_CHECK_MINUTES = [0, 5, 10, 30, 60] as const;
+export type HealthCheckMinutes = (typeof HEALTH_CHECK_MINUTES)[number];
 
 export type AuthStatus =
   | 'checking'
@@ -51,6 +58,8 @@ export interface ProviderAccount {
   org?: string;
   /** ISO time the sign-in expires. */
   expiresAt?: string;
+  /** Whether this account pays for its usage. Unset when the CLI does not say. */
+  tier?: 'free' | 'paid';
 }
 
 export interface ProviderModel {
@@ -58,6 +67,31 @@ export interface ProviderModel {
   label?: string;
   /** The upstream provider, for CLIs that route to many (OpenCode, Cline). */
   group?: string;
+  /** Costs nothing to use. Unset when the CLI does not say. */
+  free?: boolean;
+  /** Context window in tokens. */
+  context?: number;
+  reasoning?: boolean;
+  /** Accepts images. */
+  vision?: boolean;
+}
+
+/** One health check result. `live` checks sent the CLI a real request; others only read its sign-in. */
+export interface HealthResult {
+  at: number;
+  ok: boolean;
+  live: boolean;
+}
+
+export interface ProviderHealth {
+  /** A live check is running now. */
+  running: boolean;
+  /** The last live check: did the CLI answer a real request? */
+  lastLive?: HealthResult & { latencyMs: number; model?: string; message: string };
+  /** Recent checks, oldest first (at most 12). */
+  history: HealthResult[];
+  /** When the next scheduled check runs, if one is scheduled. */
+  nextAt?: number;
 }
 
 export interface ProviderUsage {
@@ -109,6 +143,7 @@ export interface ProviderAuthState {
   canSignOut: boolean;
   flow?: SignInFlow;
   checkedAt?: number;
+  health: ProviderHealth;
 }
 
 export interface PersistedSession {
@@ -184,6 +219,7 @@ export type WebviewToHost =
   | { type: 'settings:update'; patch: unknown }
   | { type: 'settings:reset' }
   | { type: 'provider:recheck'; id?: AgentId }
+  | { type: 'provider:healthCheck'; id?: AgentId }
   | { type: 'provider:signIn'; id: AgentId; method?: string }
   | { type: 'provider:signOut'; id: AgentId }
   | { type: 'provider:cancel'; id: AgentId }
@@ -247,8 +283,9 @@ export function parseWebviewMessage(raw: unknown): WebviewToHost | null {
     case 'settings:update':
       return { type: 'settings:update', patch: m.patch };
     case 'provider:recheck':
-      if (m.id === undefined) return { type: 'provider:recheck' };
-      return isAgentId(m.id) ? { type: 'provider:recheck', id: m.id } : null;
+    case 'provider:healthCheck':
+      if (m.id === undefined) return { type: m.type };
+      return isAgentId(m.id) ? { type: m.type, id: m.id } : null;
     case 'provider:signIn':
       return isAgentId(m.id)
         ? { type: 'provider:signIn', id: m.id, method: str(m.method, MAX_ID) ? m.method : undefined }
