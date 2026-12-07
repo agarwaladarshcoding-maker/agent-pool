@@ -1,0 +1,31 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert/strict';
+import { DEFAULT_SETTINGS, SettingsStore, validateSettingsPatch } from '../settings';
+import { memento } from './helpers';
+
+test('validate drops unknown keys and wrong types', () => {
+  assert.deepEqual(
+    validateSettingsPatch({ confirmDelete: true, confirmArchive: 'yes', defaultOrchestrator: 'bash', evil: 1 }),
+    { confirmDelete: true }
+  );
+  assert.deepEqual(validateSettingsPatch(null), {});
+  assert.deepEqual(validateSettingsPatch([1, 2]), {});
+});
+
+test('defaultWorkers keeps known agents once', () => {
+  assert.deepEqual(validateSettingsPatch({ defaultWorkers: ['muse', 'muse', 'x', 3] }), { defaultWorkers: ['muse'] });
+});
+
+test('store returns defaults, applies patches and resets', async () => {
+  const store = new SettingsStore(memento() as never);
+  assert.deepEqual(store.get(), DEFAULT_SETTINGS);
+  const next = await store.update({ confirmArchive: true, defaultOrchestrator: 'cline' });
+  assert.equal(next.confirmArchive, true);
+  assert.equal(store.get().defaultOrchestrator, 'cline');
+  assert.deepEqual(await store.reset(), DEFAULT_SETTINGS);
+});
+
+test('store ignores corrupted saved values', () => {
+  const store = new SettingsStore(memento({ 'agentPool.settings.v1': { confirmDelete: 'maybe' } }) as never);
+  assert.equal(store.get().confirmDelete, DEFAULT_SETTINGS.confirmDelete);
+});

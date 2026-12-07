@@ -1,5 +1,8 @@
 import type { MapAgentRecord } from './MapView';
-import type { AgentStatus } from './NewChatForm';
+import type { AgentId } from '../protocol';
+
+export type { AgentPoolSettings, AgentStatus, ProviderAuthState } from '../protocol';
+import type { AgentPoolSettings } from '../protocol';
 
 export type ViewMode = 'cli' | 'map' | 'settings';
 
@@ -10,8 +13,8 @@ export interface ChatRecord {
   pinned: boolean;
   createdAt: number;
   workspaceName: string;
-  orchestratorId: AgentStatus['id'];
-  allowedWorkers: AgentStatus['id'][];
+  orchestratorId: AgentId;
+  allowedWorkers: AgentId[];
   activeView: ViewMode;
   isLive: boolean;
   cliSessionId?: string;
@@ -38,27 +41,9 @@ export function deriveSessionTitle(prompt: string, fallbackName: string): string
   return `${titled.slice(0, 41).trimEnd()}...`;
 }
 
-/** Mirrors AgentPoolSettings in src/settings.ts (the host validates every update). */
-export interface AgentPoolSettings {
-  confirmDelete: boolean;
-  confirmArchive: boolean;
-  defaultOrchestrator: AgentStatus['id'] | '';
-  defaultWorkers: AgentStatus['id'][];
-}
 
 export interface SettingsState {
   settings: AgentPoolSettings;
   defaults: AgentPoolSettings;
 }
 
-/** Mirrors ProviderAuthState in src/provider-auth.ts. */
-export interface ProviderAuthState {
-  id: AgentStatus['id'];
-  displayName: string;
-  status: 'checking' | 'signedIn' | 'signedOut' | 'unknown' | 'notInstalled' | 'error';
-  detail?: string;
-  email?: string;
-  signInMethods: { id: string; label: string }[];
-  canSignOut: boolean;
-  busy: boolean;
-}

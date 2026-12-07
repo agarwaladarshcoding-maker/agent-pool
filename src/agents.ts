@@ -4,7 +4,9 @@ import * as os from 'os';
 import * as path from 'path';
 import type { StreamFormat } from './stream-formatter';
 
-export type AgentId = 'claude' | 'agy' | 'opencode' | 'cline' | 'muse';
+import type { AgentId, AgentStatus } from './protocol';
+
+export type { AgentId, AgentStatus };
 
 export interface InteractiveLaunchOptions {
   bootstrapPrompt?: string;
@@ -22,14 +24,6 @@ export interface AgentDefinition {
   supportsExplicitSessionId: boolean;
   oneShotFormat: StreamFormat;
   oneShotArgs: (task: string) => string[] | null;
-}
-
-export interface AgentStatus {
-  id: AgentId;
-  displayName: string;
-  installed: boolean;
-  version: string | null;
-  orchestratorOnly: boolean;
 }
 
 export const AGENTS: Record<AgentId, AgentDefinition> = {

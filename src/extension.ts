@@ -1,8 +1,10 @@
+import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AGENTS, type AgentId, checkInstalledAgents } from './agents';
+import { AGENTS, checkInstalledAgents } from './agents';
 import { ChatSession, type ChatSessionEvent } from './chat-session';
+import { parseWebviewMessage, type HostToWebview } from './protocol';
 import { PtyManager } from './pty-manager';
 import { SessionStore, type PersistedSession } from './session-store';
 import { removeLegacyAccounts } from './legacy-cleanup';
@@ -20,7 +22,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const disposable = vscode.commands.registerCommand('agentPool.newChat', () => {
     if (currentPanel) {
       currentPanel.reveal(vscode.ViewColumn.One);
-      currentPanel.webview.postMessage({ type: 'ui:openNewChat' });
+      void currentPanel.webview.postMessage({ type: 'ui:openNewChat' } satisfies HostToWebview);
       return;
     }
 
@@ -36,6 +38,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     );
     currentPanel = panel;
+    const post = (message: HostToWebview): Thenable<boolean> => panel.webview.postMessage(message);
 
     const ptyManager = new PtyManager(context.extensionPath);
     const sessions = new Map<string, ChatSession>();
@@ -58,7 +61,7 @@ export function activate(context: vscode.ExtensionContext): void {
             cliSessionId: event.cliSessionId,
           });
         }
-        panel.webview.postMessage(event);
+        post(event);
       });
     };
 
@@ -75,10 +78,8 @@ export function activate(context: vscode.ExtensionContext): void {
     };
 
     const providerAuth = new ProviderAuthService((providers) =>
-      panel.webview.postMessage({ type: 'providers:state', providers })
+      post({ type: 'providers:state', providers })
     );
-    const isAgentId = (v: unknown): v is AgentId =>
-      typeof v === 'string' && Object.prototype.hasOwnProperty.call(AGENTS, v);
 
     // A CLI's login can finish while its terminal stays open; re-check when the user comes back.
     panel.onDidChangeViewState(({ webviewPanel }) => {
@@ -87,7 +88,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
 
     const postSettings = (settings = settingsStore.get()) =>
-      panel.webview.postMessage({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
+      post({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
 
     /** Host-side modal confirm (window.confirm does not work in webviews). */
     const confirmAction = async (chatId: string, verb: 'Delete' | 'Archive'): Promise<boolean> => {
@@ -104,21 +105,25 @@ export function activate(context: vscode.ExtensionContext): void {
       return choice === verb;
     };
 
-    panel.webview.onDidReceiveMessage(async (msg) => {
-      if (!msg || typeof msg !== 'object') return;
+    panel.webview.onDidReceiveMessage(async (raw: unknown) => {
+      const msg = parseWebviewMessage(raw);
+      if (!msg) {
+        console.warn('[Agent Pool] dropped malformed webview message', (raw as { type?: unknown })?.type);
+        return;
+      }
       switch (msg.type) {
         case 'webview:ready': {
           postSettings();
-          panel.webview.postMessage({ type: 'providers:state', providers: providerAuth.list() });
+          post({ type: 'providers:state', providers: providerAuth.list() });
           void providerAuth.probeAll();
           const saved = sessionStore.listForWorkspace(cwd);
-          panel.webview.postMessage({
+          post({
             type: 'sessions:hydrated',
             sessions: saved,
             workspaceName,
           });
           const agents = await checkInstalledAgents();
-          panel.webview.postMessage({
+          post({
             type: 'agents:list',
             agents,
             workspaceName,
@@ -126,14 +131,14 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case 'provider:recheck':
-          if (isAgentId(msg.id)) void providerAuth.probe(msg.id);
+          if (msg.id) void providerAuth.probe(msg.id);
           else void providerAuth.probeAll();
           break;
         case 'provider:signIn':
-          if (isAgentId(msg.id)) providerAuth.signIn(msg.id, msg.method);
+          providerAuth.signIn(msg.id, msg.method);
           break;
         case 'provider:signOut':
-          if (isAgentId(msg.id)) await providerAuth.signOut(msg.id);
+          await providerAuth.signOut(msg.id);
           break;
         case 'settings:get':
           postSettings();
@@ -146,7 +151,7 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         case 'agents:refresh': {
           const agents = await checkInstalledAgents();
-          panel.webview.postMessage({
+          post({
             type: 'agents:list',
             agents,
             workspaceName,
@@ -154,47 +159,29 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case 'chat:start': {
-          const orchId = msg.orchestratorId as AgentId;
-          if (!AGENTS[orchId]) return;
-
-          const chatId =
-            typeof msg.chatId === 'string' && msg.chatId
-              ? msg.chatId
-              : `chat-${Date.now()}-${++chatCounter}`;
-          if (sessions.has(chatId)) return;
-
-          const allowedWorkers = Array.isArray(msg.allowedWorkers)
-            ? (msg.allowedWorkers.filter(
-                (id: unknown) => typeof id === 'string' && id in AGENTS
-              ) as AgentId[])
-            : [];
-
-          const initialPrompt =
-            typeof msg.initialPrompt === 'string' ? msg.initialPrompt : undefined;
-          const title =
-            typeof msg.title === 'string' && msg.title.trim()
-              ? msg.title.trim()
-              : `${AGENTS[orchId].displayName} session`;
+          const { chatId, orchestratorId, allowedWorkers } = msg;
+          if (sessions.has(chatId) || sessionStore.getById(chatId)) break;
+          const title = msg.title.trim() || `${AGENTS[orchestratorId].displayName} session`;
 
           const session = new ChatSession({
             chatId,
             ptyManager,
-            orchestratorId: orchId,
+            orchestratorId,
             allowedWorkers,
             cwd,
-            initialPrompt,
+            initialPrompt: msg.initialPrompt || undefined,
           });
           sessions.set(chatId, session);
 
           const record: PersistedSession = {
             id: chatId,
             title,
-            titleAutoGenerated: Boolean(msg.titleAutoGenerated),
-            pinned: Boolean(msg.pinned),
-            createdAt: typeof msg.createdAt === 'number' ? msg.createdAt : Date.now(),
+            titleAutoGenerated: msg.titleAutoGenerated,
+            pinned: msg.pinned,
+            createdAt: msg.createdAt,
             workspacePath: cwd,
             workspaceName,
-            orchestratorId: orchId,
+            orchestratorId,
             allowedWorkers,
             cliSessionId: session.cliSessionId,
           };
@@ -205,10 +192,10 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case 'chat:resume': {
-          const chatId = msg.chatId as string;
-          if (!chatId || sessions.has(chatId)) return;
+          const { chatId } = msg;
+          if (sessions.has(chatId)) break;
           const saved = sessionStore.getById(chatId);
-          if (!saved || !AGENTS[saved.orchestratorId]) return;
+          if (!saved || saved.archivedAt || !AGENTS[saved.orchestratorId]) break;
 
           const session = new ChatSession({
             chatId: saved.id,
@@ -225,39 +212,30 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case 'chat:rename': {
-          if (typeof msg.chatId === 'string' && typeof msg.title === 'string') {
-            await sessionStore.update(msg.chatId, {
-              title: msg.title.trim(),
-              titleAutoGenerated: false,
-            });
-          }
+          await sessionStore.update(msg.chatId, { title: msg.title, titleAutoGenerated: false });
           break;
         }
         case 'chat:pin': {
-          if (typeof msg.chatId === 'string' && typeof msg.pinned === 'boolean') {
-            await sessionStore.update(msg.chatId, { pinned: msg.pinned });
-          }
+          await sessionStore.update(msg.chatId, { pinned: msg.pinned });
           break;
         }
         case 'chat:delete': {
-          const chatId = msg.chatId;
-          if (typeof chatId !== 'string' || !chatId) break;
+          const { chatId } = msg;
           if (settingsStore.get().confirmDelete && !(await confirmAction(chatId, 'Delete'))) break;
           stopSession(chatId);
           await sessionStore.remove(chatId);
-          panel.webview.postMessage({ type: 'chat:deleted', chatId });
+          post({ type: 'chat:deleted', chatId });
           break;
         }
         case 'chat:archive': {
-          const chatId = msg.chatId;
-          if (typeof chatId !== 'string' || typeof msg.archived !== 'boolean') break;
+          const { chatId } = msg;
           if (msg.archived) {
             if (settingsStore.get().confirmArchive && !(await confirmAction(chatId, 'Archive'))) break;
             stopSession(chatId);
           }
           const archivedAt = msg.archived ? Date.now() : undefined;
           await sessionStore.update(chatId, { archivedAt });
-          panel.webview.postMessage({ type: 'chat:archived', chatId, archivedAt });
+          post({ type: 'chat:archived', chatId, archivedAt });
           break;
         }
         case 'pty:nodeReady':
@@ -291,19 +269,21 @@ export function activate(context: vscode.ExtensionContext): void {
 function getPanelHtml(webview: vscode.Webview, webviewRoot: string): string {
   const scriptUri = webview.asWebviewUri(vscode.Uri.file(path.join(webviewRoot, 'webview.js')));
   const styleUri = webview.asWebviewUri(vscode.Uri.file(path.join(webviewRoot, 'webview.css')));
+  // A fresh nonce per load: only our own bundle may run, never injected or inline script.
+  const nonce = crypto.randomBytes(16).toString('base64');
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource}; font-src ${webview.cspSource} data:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Agent Pool</title>
   <link rel="stylesheet" href="${styleUri}" />
 </head>
 <body>
   <div id="root"></div>
-  <script src="${scriptUri}"></script>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
 }

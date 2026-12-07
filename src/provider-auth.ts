@@ -4,6 +4,9 @@ import * as os from 'os';
 import * as vscode from 'vscode';
 import { AGENTS, AGENT_LIST, type AgentId, buildAugmentedPath, resolveAgentBinary } from './agents';
 import { stripAnsi } from './strip-ansi';
+import type { AuthStatus, ProviderAuthState } from './protocol';
+
+export type { AuthStatus, ProviderAuthState };
 
 /**
  * Provider sign-in, done the way T3 Code does it (apps/server/src/provider/ClaudeAuth.ts, MIT):
@@ -11,22 +14,7 @@ import { stripAnsi } from './strip-ansi';
  * login/logout and reports what the CLI's own status command says.
  */
 
-export type AuthStatus = 'checking' | 'signedIn' | 'signedOut' | 'unknown' | 'notInstalled' | 'error';
-
-export interface ProviderAuthState {
-  id: AgentId;
-  displayName: string;
-  status: AuthStatus;
-  /** Short human text, e.g. "Claude subscription · max" or "2 credentials". */
-  detail?: string;
-  email?: string;
-  signInMethods: { id: string; label: string }[];
-  canSignOut: boolean;
-  /** True while a sign-in/sign-out terminal we opened is still running. */
-  busy: boolean;
-}
-
-interface ProbeResult {
+export interface ProbeResult {
   status: AuthStatus;
   detail?: string;
   email?: string;
@@ -43,6 +31,35 @@ interface Controller {
 
 type RunFn = (args: string[]) => Promise<{ code: number; stdout: string }>;
 
+/** Parses `claude auth status --json`. */
+export function parseClaudeStatus(stdout: string): ProbeResult {
+  try {
+    const s = JSON.parse(stdout) as {
+      loggedIn?: unknown;
+      authMethod?: unknown;
+      subscriptionType?: unknown;
+      email?: unknown;
+    };
+    if (s.loggedIn !== true) return { status: 'signedOut' };
+    const method = s.authMethod === 'claude.ai' ? 'Claude subscription' : 'Anthropic Console';
+    const plan = typeof s.subscriptionType === 'string' && s.subscriptionType ? ` · ${s.subscriptionType}` : '';
+    return {
+      status: 'signedIn',
+      detail: method + plan,
+      email: typeof s.email === 'string' ? s.email : undefined,
+    };
+  } catch {
+    return { status: 'error', detail: 'Could not read `claude auth status`.' };
+  }
+}
+
+/** Parses `opencode auth list`: signed in when at least one credential is saved. */
+export function parseOpencodeAuthList(stdout: string): ProbeResult {
+  const match = stripAnsi(stdout).match(/(\d+)\s+credentials?\b/i);
+  const n = match ? Number(match[1]) : 0;
+  return n > 0 ? { status: 'signedIn', detail: `${n} credential${n === 1 ? '' : 's'}` } : { status: 'signedOut' };
+}
+
 const STATUS_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 
@@ -51,24 +68,7 @@ const CONTROLLERS: Record<AgentId, Controller> = {
     async probe(run) {
       const { code, stdout } = await run(['auth', 'status', '--json']);
       if (code !== 0 && !stdout.trim()) return { status: 'signedOut' };
-      try {
-        const s = JSON.parse(stdout) as {
-          loggedIn?: unknown;
-          authMethod?: unknown;
-          subscriptionType?: unknown;
-          email?: unknown;
-        };
-        if (s.loggedIn !== true) return { status: 'signedOut' };
-        const method = s.authMethod === 'claude.ai' ? 'Claude subscription' : 'Anthropic Console';
-        const plan = typeof s.subscriptionType === 'string' && s.subscriptionType ? ` · ${s.subscriptionType}` : '';
-        return {
-          status: 'signedIn',
-          detail: method + plan,
-          email: typeof s.email === 'string' ? s.email : undefined,
-        };
-      } catch {
-        return { status: 'error', detail: 'Could not read `claude auth status`.' };
-      }
+      return parseClaudeStatus(stdout);
     },
     signInMethods: [
       { id: 'claudeai', label: 'Claude subscription' },
@@ -82,11 +82,7 @@ const CONTROLLERS: Record<AgentId, Controller> = {
     async probe(run) {
       const { code, stdout } = await run(['auth', 'list']);
       if (code !== 0) return { status: 'error', detail: 'Could not read `opencode auth list`.' };
-      const match = stripAnsi(stdout).match(/(\d+)\s+credentials?\b/i);
-      const n = match ? Number(match[1]) : 0;
-      return n > 0
-        ? { status: 'signedIn', detail: `${n} credential${n === 1 ? '' : 's'}` }
-        : { status: 'signedOut' };
+      return parseOpencodeAuthList(stdout);
     },
     signInMethods: [{ id: 'default', label: 'OpenCode' }],
     signInArgs: () => ['auth', 'login'],

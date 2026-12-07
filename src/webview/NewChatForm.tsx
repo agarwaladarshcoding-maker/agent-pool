@@ -1,13 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, X } from 'lucide-react';
+import type { AgentStatus } from '../protocol';
 
-export interface AgentStatus {
-  id: 'claude' | 'agy' | 'opencode' | 'cline' | 'muse';
-  displayName: string;
-  installed: boolean;
-  version: string | null;
-  orchestratorOnly: boolean;
-}
+export type { AgentStatus };
 
 interface NewChatFormProps {
   agents: AgentStatus[] | null;

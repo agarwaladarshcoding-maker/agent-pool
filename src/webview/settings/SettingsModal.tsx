@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Archive, KeyRound, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { vscodeApi } from '../terminalBus';
-import type { AgentStatus } from '../NewChatForm';
+import type { AgentStatus } from '../../protocol';
 import type { ChatRecord, ProviderAuthState, SettingsState } from '../types';
 import { Button } from './primitives';
 import { ArchivedPage, GeneralPage, ProvidersPage } from './pages';

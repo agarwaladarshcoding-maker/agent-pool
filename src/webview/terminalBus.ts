@@ -1,5 +1,7 @@
+import type { WebviewToHost } from '../protocol';
+
 declare function acquireVsCodeApi(): {
-  postMessage(message: unknown): void;
+  postMessage(message: WebviewToHost): void;
 };
 
 export const vscodeApi = acquireVsCodeApi();

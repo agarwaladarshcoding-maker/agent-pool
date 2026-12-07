@@ -3,5 +3,8 @@
 .gitignore
 src/**
 tsconfig.json
+tsconfig.webview.json
+out/test/**
+Screenshot*.png
 BUILD_REPORT.md
 **/*.map

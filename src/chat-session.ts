@@ -13,25 +13,8 @@ import { PtyManager } from './pty-manager';
 import { WorkerStreamAdapter } from './stream-formatter';
 import { stripAnsi } from './strip-ansi';
 
-export type ChatSessionEvent =
-  | {
-      type: 'node:add';
-      chatId: string;
-      node: {
-        id: string;
-        title: string;
-        role: 'orchestrator' | 'worker';
-        x: number;
-        y: number;
-        parentId?: string;
-        startedAt: number;
-        task?: string;
-      };
-    }
-  | { type: 'node:remove'; chatId: string; id: string }
-  | { type: 'pty:data'; chatId: string; id: string; data: string }
-  | { type: 'pty:exit'; chatId: string; id: string; exitCode: number }
-  | { type: 'session:cliId'; chatId: string; cliSessionId: string };
+export type { ChatSessionEvent } from './protocol';
+import type { ChatSessionEvent } from './protocol';
 
 interface ActiveWorker {
   output: string;

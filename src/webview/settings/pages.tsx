@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArchiveRestore, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
 import { vscodeApi } from '../terminalBus';
-import type { AgentStatus } from '../NewChatForm';
+import type { AgentStatus } from '../../protocol';
 import type { AgentPoolSettings, ChatRecord, ProviderAuthState, SettingsState } from '../types';
 import { Button, Select, SettingsGroup, SettingsRow, Switch } from './primitives';
 
@@ -145,8 +145,7 @@ function RedactedEmail({ email }: { email: string }) {
 
 function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: ProviderAuthState }) {
   const [method, setMethod] = useState(auth.signInMethods[0]?.id ?? 'default');
-  const send = (type: string, extra: Record<string, unknown> = {}) =>
-    vscodeApi.postMessage({ type, id: auth.id, ...extra });
+  const recheck = () => vscodeApi.postMessage({ type: 'provider:recheck', id: auth.id });
   const installed = auth.status !== 'notInstalled' && agent?.installed !== false;
   const working = auth.busy || auth.status === 'checking';
 
@@ -177,7 +176,7 @@ function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: ProviderAuth
             </>
           }
           control={
-            <Button onClick={() => send('provider:recheck')}>
+            <Button onClick={recheck}>
               <RefreshCw size={13} /> Re-check
             </Button>
           }
@@ -201,12 +200,12 @@ function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: ProviderAuth
                 />
               ) : null}
               {auth.status !== 'signedIn' ? (
-                <Button variant="primary" disabled={working} onClick={() => send('provider:signIn', { method })}>
+                <Button variant="primary" disabled={working} onClick={() => vscodeApi.postMessage({ type: 'provider:signIn', id: auth.id, method })}>
                   <LogIn size={13} /> Sign in
                 </Button>
               ) : null}
               {auth.canSignOut && auth.status !== 'signedOut' ? (
-                <Button disabled={working} onClick={() => send('provider:signOut')}>
+                <Button disabled={working} onClick={() => vscodeApi.postMessage({ type: 'provider:signOut', id: auth.id })}>
                   <LogOut size={13} /> Sign out
                 </Button>
               ) : null}
@@ -215,7 +214,7 @@ function ProviderCard({ agent, auth }: { agent?: AgentStatus; auth: ProviderAuth
                 aria-label={`Re-check ${auth.displayName}`}
                 title="Re-check"
                 disabled={auth.status === 'checking'}
-                onClick={() => send('provider:recheck')}
+                onClick={recheck}
               >
                 <RefreshCw size={13} className={auth.status === 'checking' ? 'ap-spin' : undefined} />
               </Button>
