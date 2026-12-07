@@ -6,10 +6,12 @@ import { ChatSession, type ChatSessionEvent } from './chat-session';
 import { PtyManager } from './pty-manager';
 import { SessionStore, type PersistedSession } from './session-store';
 import { AccountStore, type AccountProvider } from './auth';
+import { DEFAULT_SETTINGS, SettingsStore } from './settings';
 
 export function activate(context: vscode.ExtensionContext): void {
   let currentPanel: vscode.WebviewPanel | null = null;
   const sessionStore = new SessionStore(context.workspaceState);
+  const settingsStore = new SettingsStore(context.globalState);
   // Accounts are per-user, not per-workspace; credentials go to the OS keychain via SecretStorage.
   const accountStore = new AccountStore(context.globalState, context.secrets);
   const accountsReady = accountStore.migrate().catch((err) => {
@@ -73,6 +75,24 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     };
 
+    const postSettings = (settings = settingsStore.get()) =>
+      panel.webview.postMessage({ type: 'settings:state', settings, defaults: DEFAULT_SETTINGS });
+
+    /** Host-side modal confirm (window.confirm does not work in webviews). */
+    const confirmAction = async (chatId: string, verb: 'Delete' | 'Archive'): Promise<boolean> => {
+      const title = sessionStore.getById(chatId)?.title ?? 'this session';
+      const detail =
+        verb === 'Delete'
+          ? 'The session is stopped and removed from this folder. This cannot be undone.'
+          : 'The session is stopped and moved to Settings → Archived.';
+      const choice = await vscode.window.showWarningMessage(
+        `${verb} "${title}"?`,
+        { modal: true, detail },
+        verb
+      );
+      return choice === verb;
+    };
+
     const postAccounts = () =>
       panel.webview.postMessage({ type: 'accounts:list', accounts: accountStore.list() });
 
@@ -80,6 +100,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!msg || typeof msg !== 'object') return;
       switch (msg.type) {
         case 'webview:ready': {
+          postSettings();
           await accountsReady;
           postAccounts();
           const saved = sessionStore.listForWorkspace(cwd);
@@ -96,6 +117,15 @@ export function activate(context: vscode.ExtensionContext): void {
           });
           break;
         }
+        case 'settings:get':
+          postSettings();
+          break;
+        case 'settings:update':
+          postSettings(await settingsStore.update(msg.patch));
+          break;
+        case 'settings:reset':
+          postSettings(await settingsStore.reset());
+          break;
         case 'agents:refresh': {
           const agents = await checkInstalledAgents();
           panel.webview.postMessage({
@@ -194,6 +224,7 @@ export function activate(context: vscode.ExtensionContext): void {
         case 'chat:delete': {
           const chatId = msg.chatId;
           if (typeof chatId !== 'string' || !chatId) break;
+          if (settingsStore.get().confirmDelete && !(await confirmAction(chatId, 'Delete'))) break;
           stopSession(chatId);
           await sessionStore.remove(chatId);
           panel.webview.postMessage({ type: 'chat:deleted', chatId });
@@ -202,7 +233,10 @@ export function activate(context: vscode.ExtensionContext): void {
         case 'chat:archive': {
           const chatId = msg.chatId;
           if (typeof chatId !== 'string' || typeof msg.archived !== 'boolean') break;
-          if (msg.archived) stopSession(chatId);
+          if (msg.archived) {
+            if (settingsStore.get().confirmArchive && !(await confirmAction(chatId, 'Archive'))) break;
+            stopSession(chatId);
+          }
           const archivedAt = msg.archived ? Date.now() : undefined;
           await sessionStore.update(chatId, { archivedAt });
           panel.webview.postMessage({ type: 'chat:archived', chatId, archivedAt });

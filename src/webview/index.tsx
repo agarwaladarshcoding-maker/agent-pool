@@ -6,10 +6,10 @@ import { ChatHeader } from './ChatHeader';
 import { ChatsSidebar } from './ChatsSidebar';
 import { MapView } from './MapView';
 import { NewChatForm, type AgentStatus } from './NewChatForm';
-import { SettingsPage } from './SettingsPage';
+import { SettingsModal } from './settings/SettingsModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { clearTerminalBuffer, dispatchPtyEvent, vscodeApi } from './terminalBus';
-import { deriveSessionTitle, type ChatRecord, type ViewMode, type Account } from './types';
+import { deriveSessionTitle, type ChatRecord, type ViewMode, type Account, type SettingsState } from './types';
 import './styles.css';
 
 interface HydratedSessionPayload {
@@ -36,6 +36,7 @@ type WebviewInbound =
   | { type: 'session:cliId'; chatId: string; cliSessionId: string }
   | { type: 'accounts:list'; accounts: Account[] }
   | { type: 'chat:deleted'; chatId: string }
+  | ({ type: 'settings:state' } & SettingsState)
   | { type: 'chat:archived'; chatId: string; archivedAt?: number }
   | {
       type: 'node:add';
@@ -64,6 +65,7 @@ function App(): React.ReactElement {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [settingsState, setSettingsState] = useState<SettingsState | null>(null);
   const chatCounterRef = useRef(0);
 
   const removeChatLocally = useCallback((chatId: string) => {
@@ -123,6 +125,8 @@ function App(): React.ReactElement {
               : chat
           )
         );
+      } else if (msg.type === 'settings:state') {
+        setSettingsState({ settings: msg.settings, defaults: msg.defaults });
       } else if (msg.type === 'chat:deleted') {
         removeChatLocally(msg.chatId);
       } else if (msg.type === 'chat:archived') {
@@ -376,26 +380,29 @@ function App(): React.ReactElement {
               <NewChatForm
                 agents={agents}
                 workspaceName={workspaceName}
+                defaultOrchestrator={settingsState?.settings.defaultOrchestrator ?? ''}
+                defaultWorkers={settingsState?.settings.defaultWorkers ?? []}
                 onStart={handleStartChat}
                 onCancel={() => setShowNewChatModal(false)}
               />
             </div>
           ) : null}
 
-          {showSettings ? (
-            <div className="ap-modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
-              <ErrorBoundary label="Settings">
-                <SettingsPage
-                  accounts={accounts}
-                  agents={agents}
-                  onRefreshAgents={() => vscodeApi.postMessage({ type: 'agents:refresh' })}
-                  onClose={closeSettings}
-                />
-              </ErrorBoundary>
-            </div>
-          ) : null}
         </div>
       </div>
+
+      {showSettings ? (
+        <ErrorBoundary label="Settings">
+          <SettingsModal
+            state={settingsState}
+            agents={agents}
+            accounts={accounts}
+            chats={chats}
+            workspaceName={workspaceName}
+            onClose={closeSettings}
+          />
+        </ErrorBoundary>
+      ) : null}
     </div>
   );
 }

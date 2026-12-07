@@ -49,3 +49,16 @@ export function deriveSessionTitle(prompt: string, fallbackName: string): string
   }
   return `${titled.slice(0, 41).trimEnd()}...`;
 }
+
+/** Mirrors AgentPoolSettings in src/settings.ts (the host validates every update). */
+export interface AgentPoolSettings {
+  confirmDelete: boolean;
+  confirmArchive: boolean;
+  defaultOrchestrator: AgentStatus['id'] | '';
+  defaultWorkers: AgentStatus['id'][];
+}
+
+export interface SettingsState {
+  settings: AgentPoolSettings;
+  defaults: AgentPoolSettings;
+}

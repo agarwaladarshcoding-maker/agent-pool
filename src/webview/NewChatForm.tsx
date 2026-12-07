@@ -12,6 +12,9 @@ export interface AgentStatus {
 interface NewChatFormProps {
   agents: AgentStatus[] | null;
   workspaceName: string;
+  /** From settings; empty means the first installed agent. */
+  defaultOrchestrator: AgentStatus['id'] | '';
+  defaultWorkers: AgentStatus['id'][];
   onStart: (
     orchestratorId: AgentStatus['id'],
     allowedWorkers: AgentStatus['id'][],
@@ -23,6 +26,8 @@ interface NewChatFormProps {
 export function NewChatForm({
   agents,
   workspaceName,
+  defaultOrchestrator,
+  defaultWorkers,
   onStart,
   onCancel,
 }: NewChatFormProps): React.ReactElement {
@@ -35,13 +40,24 @@ export function NewChatForm({
     textareaRef.current?.focus();
   }, []);
 
+  // Apply the saved defaults once, as soon as we know which agents are installed.
+  const defaultsApplied = useRef(false);
   useEffect(() => {
-    if (!agents) return;
-    const firstInstalled = agents.find((a) => a.installed);
-    if (firstInstalled && !orchestratorId) {
-      setOrchestratorId(firstInstalled.id);
-    }
-  }, [agents, orchestratorId]);
+    if (!agents || defaultsApplied.current) return;
+    defaultsApplied.current = true;
+    const installed = (id: string) => agents.some((a) => a.id === id && a.installed);
+    const orch = defaultOrchestrator && installed(defaultOrchestrator)
+      ? defaultOrchestrator
+      : agents.find((a) => a.installed)?.id;
+    if (orch) setOrchestratorId(orch);
+    setAllowedWorkers(
+      new Set(
+        defaultWorkers.filter((id) =>
+          agents.some((a) => a.id === id && a.installed && !a.orchestratorOnly)
+        )
+      )
+    );
+  }, [agents, defaultOrchestrator, defaultWorkers]);
 
   useEffect(() => {
     if (!onCancel) return;
