@@ -1,10 +1,12 @@
-import React, { memo, useMemo } from 'react';
+import React, { memo, useEffect, useMemo } from 'react';
 import {
   Background,
+  Controls,
   Handle,
   MarkerType,
   Position,
   ReactFlow,
+  useReactFlow,
   type Edge,
   type Node,
   type NodeProps,
@@ -50,6 +52,8 @@ const MapAgentNode = memo(({ data }: NodeProps) => {
             ? 'ap-map-card-worker'
             : 'ap-map-card-orchestrator'
       }`}
+      style={{ cursor: 'pointer' }}
+      title="Open this agent's terminal in the CLI view"
     >
       <Handle type="target" position={Position.Left} className="ap-handle" isConnectable={false} />
       <div className="ap-map-card-header">
@@ -86,6 +90,24 @@ const MapAgentNode = memo(({ data }: NodeProps) => {
 
 MapAgentNode.displayName = 'MapAgentNode';
 
+function MapRefitOnFocus(): React.ReactElement | null {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    const refit = () => requestAnimationFrame(() => fitView({ padding: 0.3 }));
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refit();
+    };
+    const onFocus = refit;
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [fitView]);
+  return null;
+}
+
 const mapNodeTypes: NodeTypes = {
   mapAgent: MapAgentNode,
 };
@@ -93,9 +115,10 @@ const mapNodeTypes: NodeTypes = {
 interface MapViewProps {
   agents: MapAgentRecord[];
   completedWorkers: number;
+  onOpenAgent?: (id: string) => void;
 }
 
-export function MapView({ agents, completedWorkers }: MapViewProps): React.ReactElement {
+export function MapView({ agents, completedWorkers, onOpenAgent }: MapViewProps): React.ReactElement {
   const anyRunning = agents.some((a) => a.endedAt === undefined);
   const now = useNow(anyRunning);
 
@@ -185,8 +208,11 @@ export function MapView({ agents, completedWorkers }: MapViewProps): React.React
         fitViewOptions={{ padding: 0.3 }}
         minZoom={0.4}
         maxZoom={1.5}
+        onNodeClick={(_, node) => onOpenAgent?.(node.id)}
       >
         <Background gap={22} size={1} color="#222233" />
+        <Controls showInteractive={false} />
+        <MapRefitOnFocus />
       </ReactFlow>
     </div>
   );

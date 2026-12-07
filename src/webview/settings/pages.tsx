@@ -1,8 +1,8 @@
-import React from 'react';
-import { Activity, ArchiveRestore, Trash2 } from 'lucide-react';
+import React, { useCallback, useRef, useState } from 'react';
+import { Activity, ArchiveRestore, RotateCcw, Trash2 } from 'lucide-react';
 import { ProviderCard } from './ProviderCard';
 import { vscodeApi } from '../terminalBus';
-import type { AgentStatus } from '../../protocol';
+import { WORKER_SIZE_LIMITS, type AgentStatus } from '../../protocol';
 import type { AgentPoolSettings, ChatRecord, ProviderAuthState, SettingsState } from '../types';
 import { Button, Select, SettingsGroup, SettingsRow, Switch } from './primitives';
 
@@ -15,6 +15,153 @@ function formatAgo(ts: number): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
+}
+
+const SCALE = 0.25;
+
+const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+const snap10 = (v: number) => Math.round(v / 10) * 10;
+
+/** Live-resizable 1/4-scale preview of a new worker terminal plus W/H inputs. */
+function WorkerSizeControl({
+  width,
+  height,
+  defaults,
+  onChange,
+}: {
+  width: number;
+  height: number;
+  defaults: AgentPoolSettings;
+  onChange: (patch: Partial<AgentPoolSettings>) => void;
+}) {
+  const [w, setW] = useState(width);
+  const [h, setH] = useState(height);
+  const liveRef = useRef({ w, h });
+  liveRef.current = { w, h };
+  const wRef = useRef<HTMLInputElement>(null);
+  const hRef = useRef<HTMLInputElement>(null);
+  const gripRef = useRef<HTMLDivElement>(null);
+
+  const commit = useCallback(
+    (key: 'workerWidth' | 'workerHeight', value: string) => {
+      const n = Math.round(Number(value));
+      if (!Number.isFinite(n)) return;
+      const min = key === 'workerWidth' ? WORKER_SIZE_LIMITS.minWidth : WORKER_SIZE_LIMITS.minHeight;
+      const max = key === 'workerWidth' ? WORKER_SIZE_LIMITS.maxWidth : WORKER_SIZE_LIMITS.maxHeight;
+      const next = clamp(n, min, max);
+      if (key === 'workerWidth') setW(next);
+      else setH(next);
+      onChange({ [key]: next });
+    },
+    [onChange]
+  );
+
+  const reset = useCallback(() => {
+    setW(defaults.workerWidth);
+    setH(defaults.workerHeight);
+    if (wRef.current) wRef.current.value = String(defaults.workerWidth);
+    if (hRef.current) hRef.current.value = String(defaults.workerHeight);
+    onChange({ workerWidth: defaults.workerWidth, workerHeight: defaults.workerHeight });
+  }, [defaults, onChange]);
+
+  const startResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const el = gripRef.current;
+      if (!el) return;
+      el.setPointerCapture(e.pointerId);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startW = w;
+      const startH = h;
+      const minW = WORKER_SIZE_LIMITS.minWidth;
+      const maxW = WORKER_SIZE_LIMITS.maxWidth;
+      const minH = WORKER_SIZE_LIMITS.minHeight;
+      const maxH = WORKER_SIZE_LIMITS.maxHeight;
+
+      const onMove = (ev: PointerEvent) => {
+        const nextW = clamp(snap10(startW + (ev.clientX - startX) / SCALE), minW, maxW);
+        const nextH = clamp(snap10(startH + (ev.clientY - startY) / SCALE), minH, maxH);
+        setW(nextW);
+        setH(nextH);
+        el.title = `${nextW} × ${nextH}`;
+        if (wRef.current) wRef.current.value = String(nextW);
+        if (hRef.current) hRef.current.value = String(nextH);
+      };
+
+      const onUp = () => {
+        el.releasePointerCapture(e.pointerId);
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        el.removeEventListener('pointercancel', onUp);
+        onChange({ workerWidth: liveRef.current.w, workerHeight: liveRef.current.h });
+      };
+
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+      el.addEventListener('pointercancel', onUp);
+    },
+    [w, h, onChange]
+  );
+
+  const previewW = Math.max(60, w * SCALE);
+  const previewH = Math.max(60, h * SCALE);
+  const blurW = () => {
+    const v = wRef.current?.value;
+    if (v) commit('workerWidth', v);
+  };
+  const blurH = () => {
+    const v = hRef.current?.value;
+    if (v) commit('workerHeight', v);
+  };
+
+  return (
+    <div className="ap-ws-control">
+      <div className="ap-ws-preview" style={{ width: previewW, height: previewH }}>
+        <div className="ap-ws-titlebar">
+          <span className="ap-ws-dot" />
+          <span className="ap-ws-dot" />
+          <span className="ap-ws-dot" />
+          <span className="ap-ws-title">Worker terminal</span>
+        </div>
+        <div className="ap-ws-body">{w} × {h}</div>
+        <div
+          ref={gripRef}
+          className="ap-ws-grip"
+          title={`${w} × ${h}`}
+          onPointerDown={startResize}
+        />
+      </div>
+      <div className="ap-ws-inputs">
+        <label>
+          W{' '}
+          <input
+            ref={wRef}
+            type="number"
+            min={WORKER_SIZE_LIMITS.minWidth}
+            max={WORKER_SIZE_LIMITS.maxWidth}
+            defaultValue={w}
+            onBlur={blurW}
+            onKeyDown={(e) => e.key === 'Enter' && blurW()}
+          />
+        </label>
+        <label>
+          H{' '}
+          <input
+            ref={hRef}
+            type="number"
+            min={WORKER_SIZE_LIMITS.minHeight}
+            max={WORKER_SIZE_LIMITS.maxHeight}
+            defaultValue={h}
+            onBlur={blurH}
+            onKeyDown={(e) => e.key === 'Enter' && blurH()}
+          />
+        </label>
+        <Button variant="ghost" onClick={reset} title="Reset to defaults">
+          <RotateCcw size={12} />
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 /* ---------- General ---------- */
@@ -159,6 +306,21 @@ export function GeneralPage({ state, agents }: { state: SettingsState | null; ag
               label="Archive confirmation"
               checked={settings.confirmArchive}
               onChange={(v) => update({ confirmArchive: v })}
+            />
+          }
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Worker windows">
+        <SettingsRow
+          title="Default size"
+          description="New worker terminals open at this size. Drag the corner of the preview."
+          control={
+            <WorkerSizeControl
+              width={settings.workerWidth}
+              height={settings.workerHeight}
+              defaults={state.defaults}
+              onChange={(patch) => update(patch)}
             />
           }
         />

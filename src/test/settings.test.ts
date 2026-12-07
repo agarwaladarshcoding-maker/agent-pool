@@ -30,6 +30,18 @@ test('store ignores corrupted saved values', () => {
   assert.equal(store.get().confirmDelete, DEFAULT_SETTINGS.confirmDelete);
 });
 
+test('worker size clamped, rounded, non-numbers dropped, defaults', () => {
+  assert.deepEqual(validateSettingsPatch({ workerWidth: 99999 }), { workerWidth: 1400 });
+  assert.deepEqual(validateSettingsPatch({ workerWidth: 10 }), { workerWidth: 320 });
+  assert.deepEqual(validateSettingsPatch({ workerHeight: 99999 }), { workerHeight: 900 });
+  assert.deepEqual(validateSettingsPatch({ workerHeight: 10 }), { workerHeight: 200 });
+  assert.deepEqual(validateSettingsPatch({ workerWidth: 565.6 }), { workerWidth: 566 });
+  assert.deepEqual(validateSettingsPatch({ workerHeight: 339.4 }), { workerHeight: 339 });
+  assert.deepEqual(validateSettingsPatch({ workerWidth: 'big', workerHeight: null }), {});
+  assert.equal(DEFAULT_SETTINGS.workerWidth, 560);
+  assert.equal(DEFAULT_SETTINGS.workerHeight, 340);
+});
+
 test('health check settings accept only known intervals', () => {
   assert.deepEqual(validateSettingsPatch({ healthCheckMinutes: 10, healthCheckLive: true }), { healthCheckMinutes: 10, healthCheckLive: true });
   assert.deepEqual(validateSettingsPatch({ healthCheckMinutes: 7, healthCheckLive: 'yes' }), {});

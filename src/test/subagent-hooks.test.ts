@@ -288,6 +288,8 @@ test('opencode: sets OPENCODE_CONFIG_DIR on orchestrator only, writes plugin wit
         handleSpawnRequest: (req: { agent: string; task: string; parentId: string }) => Promise<{ ok: boolean }>;
       }
     ).handleSpawnRequest({ agent: 'opencode', task: 'run sub task', parentId: session.orchestratorNodeId });
+    // The first worker waits for the orchestrator's session discovery before it spawns.
+    for (let i = 0; i < 50 && pty.spawned.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
     assert.equal(pty.spawned[1].env?.OPENCODE_CONFIG_DIR, undefined);
     pty.emit('exit', pty.spawned[1].id, 0);
     await workerPending;

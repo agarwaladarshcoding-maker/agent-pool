@@ -41,6 +41,32 @@ function countVisibleChars(data: string): number {
   return clean.replace(/\s+/g, '').length;
 }
 
+/** Message appended to a cancelled worker's SpawnResponse so the orchestrator stops and summarizes. */
+export function cancelNotice(reason: string): string {
+  const clean = reason.trim();
+  return (
+    '\n[Agent Pool] The user cancelled this worker before it finished.' +
+    (clean ? ` Their reason: "${clean}".` : ' They gave no reason.') +
+    ' Do not re-run this task unless the user asks; tell the user what was done so far.'
+  );
+}
+
+/**
+ * Picks the orchestrator's CLI session id from `recentIds` (newest-first, as returned by
+ * `listRecentCliSessionIds`) by ignoring `baselineIds`. When multiple new sessions exist,
+ * picks the oldest one (last in `recentIds`) so it prefers the session created first.
+ */
+export function pickDiscoveredCliSessionId(
+  recentIds: readonly string[],
+  baselineIds: ReadonlySet<string>
+): string | undefined {
+  for (let i = recentIds.length - 1; i >= 0; i--) {
+    const sid = recentIds[i];
+    if (!baselineIds.has(sid)) return sid;
+  }
+  return undefined;
+}
+
 interface ActiveWorker {
   agent: AgentId;
   model?: string;
@@ -48,6 +74,7 @@ interface ActiveWorker {
   streamAdapter: WorkerStreamAdapter;
   subagentKeys: Set<string>;
   resolve: (res: SpawnResponse) => void;
+  cancelledReason?: string;
 }
 
 export class ChatSession extends EventEmitter {
@@ -65,6 +92,7 @@ export class ChatSession extends EventEmitter {
   private readonly agentRegistry: Record<AgentId, AgentDefinition>;
   private readonly providers: () => ProviderAuthState[];
   private readonly onWorkerExit?: (agent: AgentId, model: string | undefined, exitCode: number, output: string) => string | undefined;
+  private readonly listCliSessionIds: (agentId: AgentId, cwd: string) => Promise<string[]>;
 
   private readonly extraDirs: string[];
   private readonly autoEdit: boolean;
@@ -89,6 +117,9 @@ export class ChatSession extends EventEmitter {
   private sendLineTimer: NodeJS.Timeout | null = null;
   private discoverTimer: NodeJS.Timeout | null = null;
   private discoverAttempts = 0;
+  private discoveryStopped = false;
+  private discoveryInFlight: Promise<void> | null = null;
+  private freezeDiscoveryPromise: Promise<void> | null = null;
   private orchOutputBuf = '';
   private orchVisibleChars = 0;
   private bootstrapThresholdReached = false;
@@ -115,6 +146,8 @@ export class ChatSession extends EventEmitter {
     providers?: () => ProviderAuthState[];
     /** Told when a worker exits; returns a reason if its model hit a limit and now rests. */
     onWorkerExit?: (agent: AgentId, model: string | undefined, exitCode: number, output: string) => string | undefined;
+    /** Override for listing CLI session ids (tests). */
+    listCliSessionIds?: (agentId: AgentId, cwd: string) => Promise<string[]>;
   }) {
     super();
     this.chatId = opts.chatId ?? 'chat-1';
@@ -130,6 +163,7 @@ export class ChatSession extends EventEmitter {
     this.agentRegistry = opts.agentRegistry ?? AGENTS;
     this.providers = opts.providers ?? (() => []);
     this.onWorkerExit = opts.onWorkerExit;
+    this.listCliSessionIds = opts.listCliSessionIds ?? listRecentCliSessionIds;
 
     const orch = this.agentRegistry[this.orchestratorId];
     if (opts.cliSessionId) {
@@ -243,7 +277,7 @@ export class ChatSession extends EventEmitter {
     if (!orch) return;
 
     if (!this.cliSessionId && !orch.supportsExplicitSessionId) {
-      const existing = await listRecentCliSessionIds(this.orchestratorId, this.cwd);
+      const existing = await this.listCliSessionIds(this.orchestratorId, this.cwd);
       this.baselineCliSessionIds = new Set(existing);
     }
     if (this.disposed) return;
@@ -342,23 +376,79 @@ export class ChatSession extends EventEmitter {
     this.ptyManager.resize(id, cols, rows);
   }
 
+  /** Marks an active worker as cancelled by the user and terminates its PTY. */
+  public cancelWorker(id: string, reason: string): boolean {
+    if (this.disposed) return false;
+    const worker = this.activeWorkers.get(id);
+    if (!worker) return false;
+    const clean = reason.trim();
+    if (worker.cancelledReason === undefined) {
+      worker.cancelledReason = clean;
+      const note = clean ? `[cancelled by user: ${clean}]` : '[cancelled by user]';
+      this.emit('ui', {
+        type: 'pty:data',
+        chatId: this.chatId,
+        id,
+        data: `\r\n\x1b[90m${note}\x1b[0m\r\n`,
+      } satisfies ChatSessionEvent);
+    }
+    this.ptyManager.kill(id);
+    return true;
+  }
+
+  private discoverCliSessionOnce(): Promise<void> {
+    if (this.discoveryInFlight) return this.discoveryInFlight;
+    this.discoveryInFlight = (async () => {
+      try {
+        if (this.disposed || this.cliSessionId) return;
+        const latest = await this.listCliSessionIds(this.orchestratorId, this.cwd);
+        if (this.disposed || this.cliSessionId) return;
+        const created = pickDiscoveredCliSessionId(latest, this.baselineCliSessionIds);
+        if (created) {
+          this.cliSessionId = created;
+          this.emit('ui', {
+            type: 'session:cliId',
+            chatId: this.chatId,
+            cliSessionId: created,
+          } satisfies ChatSessionEvent);
+        }
+      } finally {
+        this.discoveryInFlight = null;
+      }
+    })();
+    return this.discoveryInFlight;
+  }
+
+  /**
+   * Resolves or stops CLI session discovery before the first worker spawns so discovery can
+   * never later adopt a worker's CLI session in the same folder.
+   */
+  private freezeCliSessionDiscovery(): Promise<void> {
+    if (!this.freezeDiscoveryPromise) {
+      this.discoveryStopped = true;
+      if (this.discoverTimer) {
+        clearTimeout(this.discoverTimer);
+        this.discoverTimer = null;
+      }
+      const orch = this.agentRegistry[this.orchestratorId];
+      this.freezeDiscoveryPromise =
+        this.orchestratorStarted && !this.cliSessionId && orch && !orch.supportsExplicitSessionId
+          ? this.discoverCliSessionOnce()
+          : Promise.resolve();
+    }
+    return this.freezeDiscoveryPromise;
+  }
+
   private scheduleCliSessionDiscovery(delayMs: number): void {
-    if (this.disposed || this.cliSessionId) return;
+    if (this.disposed || this.cliSessionId || this.discoveryStopped) return;
     if (this.discoverTimer) {
       clearTimeout(this.discoverTimer);
     }
     this.discoverTimer = setTimeout(async () => {
-      if (this.disposed || this.cliSessionId) return;
-      const latest = await listRecentCliSessionIds(this.orchestratorId, this.cwd);
-      const created = latest.find((sid) => !this.baselineCliSessionIds.has(sid));
-      if (created && !this.disposed) {
-        this.cliSessionId = created;
-        this.emit('ui', {
-          type: 'session:cliId',
-          chatId: this.chatId,
-          cliSessionId: created,
-        } satisfies ChatSessionEvent);
-      } else if (!this.disposed && ++this.discoverAttempts < 15) {
+      this.discoverTimer = null;
+      if (this.disposed || this.cliSessionId || this.discoveryStopped) return;
+      await this.discoverCliSessionOnce();
+      if (!this.disposed && !this.cliSessionId && !this.discoveryStopped && ++this.discoverAttempts < 15) {
         // Give up after about two minutes: the session then simply can't be resumed by id.
         this.scheduleCliSessionDiscovery(8000);
       }
@@ -716,6 +806,20 @@ export class ChatSession extends EventEmitter {
       };
     }
 
+    if (this.freezeDiscoveryPromise) {
+      await this.freezeDiscoveryPromise;
+    } else if (!this.discoveryStopped) {
+      const orch = this.agentRegistry[this.orchestratorId];
+      if (this.orchestratorStarted && !this.cliSessionId && orch && !orch.supportsExplicitSessionId) {
+        await this.freezeCliSessionDiscovery();
+      } else {
+        this.discoveryStopped = true;
+      }
+    }
+    if (this.disposed) {
+      return { ok: false, error: 'Session disposed before worker started.' };
+    }
+
     const workerId = `${this.chatId}:worker-${++this.workerCounter}`;
     const parentPos = this.nodePositions.get(req.parentId) ?? { x: 40, y: 40 };
     const slot = this.activeWorkerSlots++;
@@ -986,11 +1090,15 @@ export class ChatSession extends EventEmitter {
         id,
       } satisfies ChatSessionEvent);
       let output = worker.streamAdapter.getFinalOutput(worker.output);
-      const limit = this.onWorkerExit?.(worker.agent, worker.model, exitCode, stripAnsi(output));
-      if (limit) {
-        // Save the orchestrator a lookup: say what happened and what is usable now.
-        const name = worker.model ? `${worker.agent}:${worker.model}` : worker.agent;
-        output += `\n[Agent Pool] ${name} hit a ${limit} and is resting. Usable now:\n${this.pool()}`;
+      if (worker.cancelledReason !== undefined) {
+        output += cancelNotice(worker.cancelledReason);
+      } else {
+        const limit = this.onWorkerExit?.(worker.agent, worker.model, exitCode, stripAnsi(output));
+        if (limit) {
+          // Save the orchestrator a lookup: say what happened and what is usable now.
+          const name = worker.model ? `${worker.agent}:${worker.model}` : worker.agent;
+          output += `\n[Agent Pool] ${name} hit a ${limit} and is resting. Usable now:\n${this.pool()}`;
+        }
       }
       worker.resolve({ ok: true, output, exitCode });
       return;

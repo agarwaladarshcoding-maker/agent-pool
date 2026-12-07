@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   MarkerType,
   useEdgesState,
@@ -11,11 +11,20 @@ import { CanvasApp } from './CanvasApp';
 interface ChatCliPaneProps {
   chatId: string;
   visible: boolean;
+  workerWidth: number;
+  workerHeight: number;
 }
 
-export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactElement {
+export function ChatCliPane({
+  chatId,
+  visible,
+  workerWidth = 560,
+  workerHeight = 340,
+}: ChatCliPaneProps): React.ReactElement {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const sizeRef = useRef({ width: workerWidth, height: workerHeight });
+  sizeRef.current = { width: workerWidth, height: workerHeight };
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -36,21 +45,23 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
                   : typeof parent.measured?.width === 'number'
                     ? parent.measured.width
                     : 560;
+              const { height: workerH } = sizeRef.current;
               const existingWorkers = prev.filter(
                 (n) => (n.data as { role?: string } | undefined)?.role === 'worker'
               ).length;
               spawnX = parent.position.x + parentWidth + 60;
-              spawnY = parent.position.y + existingWorkers * 370;
+              spawnY = parent.position.y + existingWorkers * (workerH + 30);
             }
           }
+          const { width: workerW, height: workerH } = sizeRef.current;
           return [
             ...prev,
             {
               id,
               type: 'terminal',
               position: { x: spawnX, y: spawnY },
-              width: 560,
-              height: 340,
+              width: role === 'worker' ? workerW : 560,
+              height: role === 'worker' ? workerH : 340,
               draggable: true,
               dragHandle: '.terminal-drag-handle',
               data: { id, title, role, startedAt },
@@ -81,6 +92,7 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
   }, [chatId, setNodes, setEdges]);
 
   const handleTidyLayout = useCallback(() => {
+    const { width: workerW, height: workerH } = sizeRef.current;
     setNodes((prev) => {
       let workerIdx = 0;
       return prev.map((n) => {
@@ -91,9 +103,9 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
         const slot = workerIdx++;
         return {
           ...n,
-          position: { x: 660, y: 40 + slot * 370 },
-          width: 560,
-          height: 340,
+          position: { x: 660, y: 40 + slot * (workerH + 30) },
+          width: workerW,
+          height: workerH,
         };
       });
     });
@@ -107,6 +119,7 @@ export function ChatCliPane({ chatId, visible }: ChatCliPaneProps): React.ReactE
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onTidyLayout={handleTidyLayout}
+        chatId={chatId}
       />
     </div>
   );

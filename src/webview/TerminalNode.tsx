@@ -1,4 +1,5 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Handle,
   NodeResizeControl,
@@ -8,7 +9,7 @@ import {
 } from '@xyflow/react';
 import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { Eraser, SquareTerminal, OctagonX } from 'lucide-react';
+import { CircleStop, Eraser, Maximize2, OctagonX, SquareTerminal, X } from 'lucide-react';
 import { subscribeTerminal, vscodeApi } from './terminalBus';
 import { formatClock } from './types';
 import { useNow } from './useNow';
@@ -40,7 +41,17 @@ function readCssVar(names: string[]): string {
 export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
   const nodeData = data as TerminalNodeData;
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const overlayHostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const fitAndSyncRef = useRef<((target: HTMLDivElement | null) => void) | null>(null);
+  const wasFocusedRef = useRef(false);
+  const cancelInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [focused, setFocused] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
   const [clock, setClock] = useState(() => ({
     runningSince: nodeData.startedAt ?? Date.now(),
     endedAt: undefined as number | undefined,
@@ -79,6 +90,7 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
     term.open(container);
     fitAddon.fit();
     termRef.current = term;
+    fitAddonRef.current = fitAddon;
 
     vscodeApi.postMessage({
       type: 'pty:nodeReady',
@@ -185,7 +197,9 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
       event.preventDefault();
       event.stopPropagation();
     };
-    container.addEventListener('paste', onPaste, true);
+    // Attach to term.element so paste suppression still works when moved into the focus overlay.
+    const pasteTarget = term.element ?? container;
+    pasteTarget.addEventListener('paste', onPaste, true);
 
     const unsub = subscribeTerminal(nodeData.id, {
       onData: (chunk) => term.write(chunk),
@@ -205,41 +219,125 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
     let resizeFrame = 0;
     let lastCols = term.cols;
     let lastRows = term.rows;
+    const fitAndSync = (target: HTMLDivElement | null) => {
+      if (!target || target.clientWidth === 0 || target.clientHeight === 0) return;
+      try {
+        fitAddonRef.current?.fit();
+        if (term.cols !== lastCols || term.rows !== lastRows) {
+          lastCols = term.cols;
+          lastRows = term.rows;
+          vscodeApi.postMessage({
+            type: 'pty:resize',
+            id: nodeData.id,
+            cols: term.cols,
+            rows: term.rows,
+          });
+        }
+      } catch {
+        // ignore fit during teardown
+      }
+    };
+    fitAndSyncRef.current = fitAndSync;
+
     const resizeObserver = new ResizeObserver(() => {
       if (resizeFrame) return;
       resizeFrame = requestAnimationFrame(() => {
         resizeFrame = 0;
-        if (container.clientWidth === 0 || container.clientHeight === 0) return;
-        try {
-          fitAddon.fit();
-          if (term.cols !== lastCols || term.rows !== lastRows) {
-            lastCols = term.cols;
-            lastRows = term.rows;
-            vscodeApi.postMessage({
-              type: 'pty:resize',
-              id: nodeData.id,
-              cols: term.cols,
-              rows: term.rows,
-            });
-          }
-        } catch {
-          // ignore fit during teardown
-        }
+        const activeHost = (term.element?.parentElement as HTMLDivElement | null) ?? container;
+        fitAndSync(activeHost);
       });
     });
     resizeObserver.observe(container);
+    resizeObserverRef.current = resizeObserver;
 
     return () => {
       resizeObserver.disconnect();
+      resizeObserverRef.current = null;
+      fitAndSyncRef.current = null;
       if (resizeFrame) cancelAnimationFrame(resizeFrame);
-      container.removeEventListener('paste', onPaste, true);
+      pasteTarget.removeEventListener('paste', onPaste, true);
       unsub();
       dataDisp.dispose();
       linkDisp.dispose();
       term.dispose();
       termRef.current = null;
+      fitAddonRef.current = null;
     };
   }, [nodeData.id]);
+
+  useEffect(() => {
+    const onFocusTerminal = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string }>).detail;
+      if (detail?.id === nodeData.id) {
+        termRef.current?.focus();
+      }
+    };
+    window.addEventListener('ap:focusTerminal', onFocusTerminal);
+    return () => window.removeEventListener('ap:focusTerminal', onFocusTerminal);
+  }, [nodeData.id]);
+
+  useLayoutEffect(() => {
+    const term = termRef.current;
+    if (!term?.element) return;
+
+    if (focused) {
+      const host = overlayHostRef.current;
+      if (!host) return;
+      wasFocusedRef.current = true;
+      if (term.element.parentElement !== host) {
+        host.appendChild(term.element);
+      }
+      resizeObserverRef.current?.observe(host);
+      fitAndSyncRef.current?.(host);
+      term.focus();
+
+      return () => {
+        resizeObserverRef.current?.unobserve(host);
+        if (bodyRef.current && term.element && term.element.parentElement !== bodyRef.current) {
+          bodyRef.current.appendChild(term.element);
+        }
+      };
+    }
+
+    if (wasFocusedRef.current) {
+      wasFocusedRef.current = false;
+      fitAndSyncRef.current?.(bodyRef.current);
+      term.focus();
+    }
+  }, [focused]);
+
+  const closeCancelDialog = useCallback(() => {
+    setCancelOpen(false);
+    termRef.current?.focus();
+  }, []);
+
+  const confirmCancel = useCallback(() => {
+    vscodeApi.postMessage({
+      type: 'worker:cancel',
+      id: nodeData.id,
+      reason: cancelReason,
+    });
+    setCancelOpen(false);
+    termRef.current?.focus();
+  }, [cancelReason, nodeData.id]);
+
+  useEffect(() => {
+    if (!cancelOpen) return;
+    cancelInputRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCancelDialog();
+      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        confirmCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cancelOpen, closeCancelDialog, confirmCancel]);
 
   const isWorker = nodeData.role === 'worker';
 
@@ -254,6 +352,49 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
     vscodeApi.postMessage({ type: 'pty:write', id: nodeData.id, data: '\x03' });
     termRef.current?.focus();
   };
+
+  const openCancelDialog = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!running) return;
+    setCancelReason('');
+    setCancelOpen(true);
+  };
+
+  const renderSharedActions = () => (
+    <>
+      <button
+        type="button"
+        className="ap-node-tool-btn"
+        aria-label="Clear terminal display (the process keeps running)"
+        title="Clear terminal display (the process keeps running)"
+        onClick={handleClear}
+      >
+        <Eraser size={12} />
+      </button>
+      {isWorker ? (
+        <button
+          type="button"
+          className="ap-node-tool-btn ap-node-tool-warn"
+          aria-label="Cancel this worker"
+          title="Cancel this worker…"
+          disabled={!running}
+          onClick={openCancelDialog}
+        >
+          <CircleStop size={12} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="ap-node-tool-btn ap-node-tool-warn"
+          aria-label="Interrupt the orchestrator (sends Ctrl+C)"
+          title="Interrupt the orchestrator (sends Ctrl+C)"
+          onClick={handleInterrupt}
+        >
+          <OctagonX size={12} />
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -290,27 +431,20 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
         <span className="ap-title">{nodeData.title}</span>
         <span className={`ap-node-timer ${running ? '' : 'ap-node-timer-stopped'}`}>{elapsed}</span>
         <span className="ap-badge">{nodeData.role}</span>
-        <div className="ap-titlebar-actions nodrag">
+        <div className="ap-titlebar-actions nodrag" onMouseDown={(e) => e.stopPropagation()}>
+          {renderSharedActions()}
           <button
             type="button"
             className="ap-node-tool-btn"
-            aria-label="Clear terminal scrollback"
-            title="Clear terminal view"
-            onClick={handleClear}
+            aria-label="Focus: open this terminal large"
+            title="Focus: open this terminal large"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFocused(true);
+            }}
           >
-            <Eraser size={12} />
+            <Maximize2 size={12} />
           </button>
-          {!isWorker ? (
-            <button
-              type="button"
-              className="ap-node-tool-btn ap-node-tool-warn"
-              aria-label="Send Ctrl+C interrupt"
-              title="Send Ctrl+C"
-              onClick={handleInterrupt}
-            >
-              <OctagonX size={12} />
-            </button>
-          ) : null}
         </div>
       </div>
       <div
@@ -319,6 +453,132 @@ export const TerminalNode = memo(({ data, width, height }: NodeProps) => {
         onMouseDown={() => termRef.current?.focus()}
       />
       <Handle type="source" position={Position.Right} className="ap-handle" isConnectable={false} />
+      {focused
+        ? createPortal(
+            <div
+              className="ap-focus-backdrop"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                if (e.target === e.currentTarget) setFocused(false);
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className={`ap-focus-panel ${isWorker ? 'ap-node-worker' : 'ap-node-orchestrator'}`}
+                role="dialog"
+                aria-modal="true"
+                aria-label={`${nodeData.title} focused terminal`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ap-focus-header">
+                  <span className="ap-dot" />
+                  <SquareTerminal size={13} className="ap-title-icon" />
+                  <span className="ap-title">{nodeData.title}</span>
+                  <span className={`ap-node-timer ${running ? '' : 'ap-node-timer-stopped'}`}>{elapsed}</span>
+                  <span className="ap-badge">{nodeData.role}</span>
+                  <div className="ap-titlebar-actions" onMouseDown={(e) => e.stopPropagation()}>
+                    {renderSharedActions()}
+                    <button
+                      type="button"
+                      className="ap-node-tool-btn"
+                      aria-label="Back to canvas"
+                      title="Back to canvas"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFocused(false);
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div
+                  ref={overlayHostRef}
+                  className="ap-term-body ap-focus-body"
+                  onMouseDown={() => termRef.current?.focus()}
+                />
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
+      {cancelOpen
+        ? createPortal(
+            <div
+              className="ap-cancel-backdrop"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                if (e.target === e.currentTarget) closeCancelDialog();
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="ap-cancel-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby={`ap-cancel-title-${nodeData.id}`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ap-cancel-header">
+                  <h3 id={`ap-cancel-title-${nodeData.id}`} className="ap-cancel-title">
+                    Cancel this worker?
+                  </h3>
+                  <button
+                    type="button"
+                    className="ap-form-cancel-x"
+                    aria-label="Keep running"
+                    title="Keep running"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeCancelDialog();
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <label htmlFor={`ap-cancel-reason-${nodeData.id}`} className="ap-cancel-desc">
+                  Tell the orchestrator why (optional):
+                </label>
+                <textarea
+                  id={`ap-cancel-reason-${nodeData.id}`}
+                  ref={cancelInputRef}
+                  className="ap-cancel-textarea"
+                  rows={3}
+                  maxLength={2000}
+                  autoFocus
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="Optional reason…"
+                />
+                <div className="ap-cancel-actions">
+                  <button
+                    type="button"
+                    className="ap-set-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeCancelDialog();
+                    }}
+                  >
+                    Keep running
+                  </button>
+                  <button
+                    type="button"
+                    className="ap-set-btn ap-cancel-confirm-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      confirmCancel();
+                    }}
+                  >
+                    Cancel worker
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 });

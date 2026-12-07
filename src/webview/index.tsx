@@ -328,6 +328,8 @@ function App(): React.ReactElement {
                         key={chat.id}
                         chatId={chat.id}
                         visible={chat.id === activeChat.id && chat.activeView === 'cli'}
+                        workerWidth={settingsState?.settings?.workerWidth ?? 560}
+                        workerHeight={settingsState?.settings?.workerHeight ?? 340}
                       />
                     ))}
                   {activeChat.activeView === 'map' ? (
@@ -335,6 +337,17 @@ function App(): React.ReactElement {
                       <MapView
                         agents={activeChat.mapAgents}
                         completedWorkers={activeChat.completedWorkers}
+                        onOpenAgent={(id) => {
+                          if (!activeChatId) return;
+                          setChatViewMode(activeChatId, 'cli');
+                          setTimeout(() => {
+                            window.dispatchEvent(
+                              new CustomEvent('ap:focusNode', {
+                                detail: { chatId: activeChatId, id },
+                              })
+                            );
+                          }, 80);
+                        }}
                       />
                     </div>
                   ) : null}

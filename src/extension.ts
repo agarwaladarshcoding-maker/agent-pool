@@ -354,6 +354,9 @@ export function activate(context: vscode.ExtensionContext): void {
           if (providerAuth.ownsTerminal(msg.id)) providerAuth.resize(msg.id, msg.cols, msg.rows);
           else getSessionForNode(msg.id)?.resizeNode(msg.id, msg.cols, msg.rows);
           break;
+        case 'worker:cancel':
+          getSessionForNode(msg.id)?.cancelWorker(msg.id, msg.reason);
+          break;
       }
     });
 
