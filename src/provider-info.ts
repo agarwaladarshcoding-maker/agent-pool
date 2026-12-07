@@ -406,9 +406,7 @@ const lastLine = (s: string) =>
   stripAnsi(s)
     .split(/\r?\n/)
     .map((l) => l.trim())
-    // Skip JSON framing; prefer a real message line ("message": "…" counts).
-    .filter((l) => l && !/^[{}[\],]+$/.test(l) && !/^[{[]/.test(l))
-    .map((l) => l.match(/^"message":\s*"(.*)",?$/)?.[1] ?? l)
+    .filter((l) => l && !/^[{}[\],]+$/.test(l) && !/^[{["]/.test(l))
     .pop();
 
 /** Generic result: exit 0 and an "OK" in the answer. */
@@ -419,7 +417,8 @@ export function parsePlainPing(code: number, stdout: string, stderr: string): Li
     const model = stripAnsi(`${stderr}\n${out}`).match(/[·•]\s*([\w./:-]+)\s*$/m)?.[1];
     return { ok: true, model, message: 'Answered a test request.' };
   }
-  const reason = lastLine(stderr) ?? lastLine(stdout);
+  const json = `${stderr}\n${stdout}`.match(/"message":\s*"([^"]+)"/)?.[1];
+  const reason = json ?? lastLine(stderr) ?? lastLine(stdout);
   return { ok: false, message: (reason ?? (code === 0 ? 'No answer.' : `Exited with code ${code}.`)).slice(0, 240) };
 }
 
