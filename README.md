@@ -1,8 +1,42 @@
 # Agent Pool
 
-A VS Code extension for running coding-agent CLIs side by side. You pick an **orchestrator**
-agent; it hands tasks to **worker** agents, picking a model for each, and you watch every one of
-them in a live terminal or on a map of who started whom.
+**Run several coding-agent CLIs as one team, inside VS Code.** One *orchestrator* agent plans and
+delegates; *worker* agents carry out the tasks on models picked to fit them. Every agent runs in a
+live terminal, and the **agent map** shows who started whom.
+
+`TypeScript` · `React` · `React Flow` · `xterm.js` · `node-pty` · 102 unit tests
+
+## Why
+
+Coding-agent CLIs each have their own models, limits and sign-in. Using several by hand means
+copying context between terminals, finding out about rate limits only when a task fails, and paying
+for a large model on a small job. Agent Pool handles that:
+
+| Problem | What Agent Pool does |
+|---|---|
+| Passing work between agents by hand | The orchestrator delegates with one command, `pool spawn` |
+| Picking a model for each task | A short live model list, smallest and free models first |
+| Models that hit a quota or go down | Health checks rest them until a re-test passes |
+| Losing track of who is doing what | A live terminal per agent and a map of the whole run |
+
+## How it works
+
+```mermaid
+flowchart LR
+  you([You]) --> ui[Webview: chat, terminals, agent map]
+  ui <--> host[Extension host]
+  host --> pty[PTY helper process]
+  pty --> orch[Orchestrator CLI]
+  orch -- "pool models / pool spawn" --> sock[(Local socket)]
+  sock --> host
+  host --> workers[Worker CLIs, one-shot]
+  host --> health[Provider checks: health, quota, usage]
+```
+
+1. The extension starts the orchestrator in a real terminal and gives it a `pool` command.
+2. `pool spawn` sends the task over a local socket; the extension runs the worker and returns its
+   output to the orchestrator.
+3. Claude Code's own subagents are reported through hooks, so they appear on the map too.
 
 ## Supported agents
 
@@ -59,6 +93,12 @@ alone. Session instructions only point to it, so it isn't pasted into every sess
 4. **Settings** (bottom-left) has General (defaults, health checks, confirmations), Providers and
    Archived.
 
+## Requirements
+
+- VS Code 1.90 or newer, and Node.js on your `PATH` (the terminals run in your system Node)
+- At least one of the supported CLIs, installed and signed in
+- Developed and tested on macOS (Apple Silicon)
+
 ## Development
 
 ```bash
@@ -91,3 +131,8 @@ src/
   webview/            React UI (settings/ holds the settings window)
 skills/pool-dispatch/ the skill shipped to orchestrators
 ```
+
+## Acknowledgements
+
+The in-app sign-in flow and settings layout are adapted from
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT).

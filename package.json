@@ -2,7 +2,7 @@
   "name": "agent-pool",
   "displayName": "Agent Pool",
   "publisher": "antigravity",
-  "description": "VS Code extension with a canvas of live interactive agent terminals.",
+  "description": "Run coding-agent CLIs as one team: an orchestrator delegates to workers, with live terminals and an agent map.",
   "version": "0.1.0",
   "engines": {
     "vscode": "^1.90.0"
